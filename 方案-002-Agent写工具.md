@@ -318,10 +318,15 @@ Graph 的 `code` 节点与 `selfReview` 节点尚未接入，当前通过 `POST 
 
 ## 15. 验证方式
 
+DeepSeek 配置已写入 Windows **用户级环境变量**；由于 Windows 新进程不会立即继承 `setx` 后的值，另备了 `sdlc-agent/.env.local`（被 `.gitignore` 忽略）+ `run-local.sh`，让变量无需重开终端即可生效。
+
 ```bash
-export JAVA_HOME="/c/Program Files/Microsoft/jdk-21.0.13.103-hotspot"
-export AGENT_WRITE_ENABLED=true
-mvn spring-boot:run
+# 校验：JDK 21、DeepSeek 三项、写工具默认关
+bash run-local.sh --check
+
+# 启动；需要写工具时临时打开，不改动任何默认值
+AGENT_WRITE_ENABLED=true bash run-local.sh
+# P4 验证再加：AGENT_PUSH_ENABLED=true AGENT_PR_ENABLED=true GITHUB_TOKEN=... GITHUB_REPO=...
 
 # 1. 建沙箱
 curl -X POST localhost:18080/api/agent/workspaces
