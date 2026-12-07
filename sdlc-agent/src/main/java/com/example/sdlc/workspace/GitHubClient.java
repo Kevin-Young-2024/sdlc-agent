@@ -77,7 +77,8 @@ public class GitHubClient {
         payload.put("name", rr[1]);
         payload.put("private", true);
         payload.put("description", "由 sdlc-agent 自动创建");
-        payload.put("auto_init", false);
+        // 必须有初始提交，否则空仓库没有默认分支，PR 会因为 base 不存在而 422
+        payload.put("auto_init", true);
 
         HttpResponse<String> created = send(HttpRequest.newBuilder()
                 .uri(URI.create(API + "/user/repos"))
@@ -116,19 +117,56 @@ public class GitHubClient {
         return new PullRequest(url, number, head);
     }
 
-    /** 从配置或 git remote 解析 owner/repo */
+    /** 从配置、git remote 或 token 对应的用户解析 owner/repo */
     public String[] resolveRepo() {
         String owner = props.getGit().getGithubOwner();
         String repo = props.getGit().getGithubRepo();
         if (!owner.isBlank() && !repo.isBlank()) {
             return new String[]{owner, repo};
         }
+
         GitCommand.Result r = GitCommand.run(mainRepo, "remote", "get-url", props.getGit().getRemote());
-        if (!r.ok()) {
+        if (r.ok()) {
+            Matcher m = OWNER_REPO.matcher(r.output().trim());
+            if (m.find()) {
+                return new String[]{m.group(1), m.group(2)};
+            }
+        }
+
+        // owner 不用问用户：token 调 /user 就能拿到
+        if (repo.isBlank()) {
             return null;
         }
-        Matcher m = OWNER_REPO.matcher(r.output().trim());
-        return m.find() ? new String[]{m.group(1), m.group(2)} : null;
+        if (owner.isBlank()) {
+            owner = ownerFromToken();
+        }
+        return (owner == null || owner.isBlank()) ? null : new String[]{owner, repo};
+    }
+
+    private volatile String cachedOwner;
+
+    private String ownerFromToken() {
+        if (cachedOwner != null) {
+            return cachedOwner;
+        }
+        try {
+            HttpResponse<String> r = send(HttpRequest.newBuilder()
+                    .uri(URI.create(API + "/user"))
+                    .GET());
+            if (r.statusCode() != 200) {
+                return null;
+            }
+            Map<?, ?> json = jsonMapper.readValue(r.body(), Map.class);
+            Object login = json.get("login");
+            if (login == null) {
+                return null;
+            }
+            cachedOwner = String.valueOf(login);
+            return cachedOwner;
+        } catch (RuntimeException e) {
+            log.warn("无法从 token 解析 GitHub 用户: {}", e.getMessage());
+            return null;
+        }
     }
 
     public String remoteUrl() {
@@ -140,7 +178,9 @@ public class GitHubClient {
         String[] rr = resolveRepo();
         if (rr == null) {
             throw WorkspaceException.rejected(
-                    "无法确定 GitHub 仓库：请配置 app.agent.write.git.github-owner / github-repo，"
+                    "无法确定 GitHub 仓库：请配置 app.agent.write.git.github-repo（仓库名），"
+                            + "并确保环境变量 " + props.getGit().getTokenEnv()
+                            + " 里的 token 可用（owner 会从 token 自动解析）；"
                             + "或为 git 添加名为 " + props.getGit().getRemote() + " 的远程仓库");
         }
         return rr;
