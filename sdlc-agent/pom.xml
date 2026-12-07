@@ -74,6 +74,16 @@
             <artifactId>spring-ai-alibaba-graph-core</artifactId>
         </dependency>
 
+        <!-- 语义召回：本地 ONNX embedding（无需额外 API Key）+ 向量库 -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-starter-model-transformers</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-vector-store</artifactId>
+        </dependency>
+
         <!-- H2：Session 持久化，本地开发用 -->
         <dependency>
             <groupId>com.h2database</groupId>

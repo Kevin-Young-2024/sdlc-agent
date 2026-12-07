@@ -4,6 +4,9 @@ target/
 # 运行时生成的文件型 H2 数据库
 data/
 
+# 语义召回模型与 native 库（约 105MB，由 setup-models.sh 下载生成，不进版本库）
+models/
+
 # 本地密钥与环境变量文件，绝不提交
 .env
 .env.*

@@ -13,6 +13,18 @@ spring:
           model: ${OPENAI_MODEL:gpt-4o-mini}
           temperature: 0.3
 
+    # 本地 ONNX embedding：语义召回用，无需额外 API Key。
+    # 模型与 tokenizer 放在项目内 models/ 目录，避免运行时联网下载。
+    embedding:
+      transformer:
+        onnx:
+          model-uri: file:./models/all-MiniLM-L6-v2/model.onnx
+          model-output-name: last_hidden_state
+        tokenizer:
+          uri: file:./models/all-MiniLM-L6-v2/tokenizer.json
+        cache:
+          enabled: false
+
   # 文件型 H2：归档与 Session 重启不丢。
   # 路径可用 DB_FILE 环境变量覆盖；测试环境通过 src/test/resources/application.yml 切回内存库。
   datasource:
@@ -41,6 +53,10 @@ app:
       enabled: ${HISTORY_REFERENCE_ENABLED:true}
       max-items: ${HISTORY_REFERENCE_MAX_ITEMS:3}
       max-chars: ${HISTORY_REFERENCE_MAX_CHARS:160}
+  # 语义召回：ONNX 向量库 + RRF 混合检索。关闭后退回纯词法检索
+  semantic:
+    enabled: ${SEMANTIC_ENABLED:true}
+    vector-file: ${VECTOR_FILE:./data/vectors.json}
 
 server:
   port: 18080

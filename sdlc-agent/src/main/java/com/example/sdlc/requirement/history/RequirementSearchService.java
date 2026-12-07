@@ -1,12 +1,17 @@
 package com.example.sdlc.requirement.history;
 
+import com.example.sdlc.requirement.history.semantic.SemanticArchiveIndex;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -27,10 +32,30 @@ public class RequirementSearchService {
             "的", "了", "和", "与", "或", "在", "是", "有", "对"
     );
 
-    private final RequirementArchiveRepository repository;
+    /** RRF 融合常数：抑制头部排名过度主导，经验值 60 */
+    private static final int RRF_K = 60;
 
-    public RequirementSearchService(RequirementArchiveRepository repository) {
+    private final RequirementArchiveRepository repository;
+    private final SemanticArchiveIndex semanticIndex;
+
+    /** Spring 入口：语义层可选注入，关闭时 bean 不存在，退回纯词法检索 */
+    @Autowired
+    public RequirementSearchService(RequirementArchiveRepository repository,
+                                    ObjectProvider<SemanticArchiveIndex> semanticIndexProvider) {
         this.repository = repository;
+        this.semanticIndex = semanticIndexProvider.getIfAvailable();
+    }
+
+    /** 测试/纯词法场景便捷构造器 */
+    public RequirementSearchService(RequirementArchiveRepository repository) {
+        this(repository, (SemanticArchiveIndex) null);
+    }
+
+    /** 显式注入语义层的构造器（测试混合检索用） */
+    public RequirementSearchService(RequirementArchiveRepository repository,
+                                    SemanticArchiveIndex semanticIndex) {
+        this.repository = repository;
+        this.semanticIndex = semanticIndex;
     }
 
     public record HistoryHit(
@@ -39,31 +64,71 @@ public class RequirementSearchService {
     ) {}
 
     /**
-     * 检索历史需求。无匹配返回空列表，不抛异常。
+     * 混合检索：词法 Jaccard + 语义向量，用 RRF（倒数排名融合）合并。
+     *
+     * 互补性：词法擅长精确关键词，语义擅长"登录↔鉴权"这类用词不同但概念相近的场景。
+     * 语义层失败或未启用时自动退回纯词法，上层无感知。
      */
     public List<HistoryHit> search(String query, String projectKey, int limit) {
         if (query == null || query.isBlank()) {
             return List.of();
         }
         int effectiveLimit = Math.min(Math.max(limit, 1), MAX_RESULTS);
-        Set<String> queryTokens = tokenize(query);
-        if (queryTokens.isEmpty()) {
+
+        List<RequirementArchive> all = repository.findByProject(projectKey);
+        if (all.isEmpty()) {
             return List.of();
         }
 
-        List<HistoryHit> hits = new ArrayList<>();
-        for (RequirementArchive archive : repository.findByProject(projectKey)) {
-            double score = score(queryTokens, archive);
-            if (score > 0) {
-                hits.add(new HistoryHit(archive, score));
+        // 1) 词法通道：计算所有文档的 Jaccard 分数并排名
+        Set<String> queryTokens = tokenize(query);
+        Map<String, Double> lexicalScores = new HashMap<>();
+        List<RequirementArchive> lexicalRanked = new ArrayList<>();
+        if (!queryTokens.isEmpty()) {
+            for (RequirementArchive archive : all) {
+                double s = score(queryTokens, archive);
+                if (s > 0) {
+                    lexicalScores.put(archive.id(), s);
+                    lexicalRanked.add(archive);
+                }
             }
+            lexicalRanked.sort(Comparator
+                    .comparingDouble((RequirementArchive a) -> lexicalScores.get(a.id())).reversed()
+                    .thenComparing(RequirementArchive::passedAt, Comparator.reverseOrder()));
         }
 
-        hits.sort(Comparator
-                .comparingDouble(HistoryHit::similarity).reversed()
-                .thenComparing(h -> h.archive().passedAt(), Comparator.reverseOrder()));
+        // 2) 语义通道：向量召回 id 列表（语义关闭/失败时为空，自动退回纯词法）
+        List<String> semanticIds = semanticIndex == null
+                ? List.of() : semanticIndex.search(query, projectKey, MAX_RESULTS);
 
-        return hits.stream().limit(effectiveLimit).toList();
+        // 3) 无语义结果时保持原有纯词法行为（ similarity 仍是 Jaccard 分数，兼容旧断言）
+        if (semanticIds.isEmpty()) {
+            return lexicalRanked.stream().limit(effectiveLimit)
+                    .map(a -> new HistoryHit(a, lexicalScores.get(a.id())))
+                    .toList();
+        }
+
+        // 4) RRF 融合：score(d) = Σ 1/(K + rank(d))
+        Map<String, Double> rrf = new HashMap<>();
+        for (int i = 0; i < lexicalRanked.size(); i++) {
+            String id = lexicalRanked.get(i).id();
+            rrf.merge(id, 1.0 / (RRF_K + i + 1), Double::sum);
+        }
+        for (int i = 0; i < semanticIds.size(); i++) {
+            rrf.merge(semanticIds.get(i), 1.0 / (RRF_K + i + 1), Double::sum);
+        }
+
+        Map<String, RequirementArchive> byId = new HashMap<>();
+        for (RequirementArchive a : all) byId.put(a.id(), a);
+
+        return rrf.entrySet().stream()
+                .filter(e -> byId.containsKey(e.getKey()))
+                .sorted(Comparator
+                        .comparingDouble((Map.Entry<String, Double> e) -> e.getValue()).reversed()
+                        .thenComparing(e -> byId.get(e.getKey()).passedAt(), Comparator.reverseOrder()))
+                .limit(effectiveLimit)
+                .map(e -> new HistoryHit(byId.get(e.getKey()), e.getValue()))
+                .toList();
     }
 
     /** 加权相似度：title 2、businessRule 1.5、acceptanceCriteria 1 */
