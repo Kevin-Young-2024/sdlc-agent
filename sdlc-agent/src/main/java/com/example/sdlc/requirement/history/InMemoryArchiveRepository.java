@@ -32,4 +32,11 @@ public class InMemoryArchiveRepository implements RequirementArchiveRepository {
                 .sorted(Comparator.comparing(RequirementArchive::passedAt).reversed())
                 .toList();
     }
+
+    @Override
+    public List<RequirementArchive> findAll() {
+        return store.values().stream()
+                .sorted(Comparator.comparing(RequirementArchive::passedAt).reversed())
+                .toList();
+    }
 }

@@ -6,6 +6,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.SimpleVectorStore;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
@@ -29,17 +30,37 @@ public class SemanticArchiveIndex {
     public static final String META_ARCHIVE_ID = "archiveId";
     public static final String META_PROJECT_KEY = "projectKey";
 
+    /**
+     * 语义命中的相似度下限。
+     *
+     * 不设阈值时，任何查询都会召回 topK——无关查询也会带回"历史需求"，
+     * 这些噪声会被 HistoryReferenceProvider 注入访谈 prompt，形成污染。
+     * 实测（bge-small-zh-v1.5）：无关查询相似度上限 0.3786，
+     * 真实相关下限约 0.4975，取 0.45 留出两侧余量。
+     * 该值随模型而变，所以做成配置项。
+     */
+    static final double DEFAULT_MIN_SIMILARITY = 0.45;
+
     private final SimpleVectorStore vectorStore;
     private final String vectorFile;
     private final boolean enabled;
+    private final double minSimilarity;
 
+    @Autowired
     public SemanticArchiveIndex(
             SimpleVectorStore vectorStore,
             @Value("${app.semantic.vector-file:./data/vectors.json}") String vectorFile,
-            @Value("${app.semantic.enabled:true}") boolean enabled) {
+            @Value("${app.semantic.enabled:true}") boolean enabled,
+            @Value("${app.semantic.min-similarity:" + DEFAULT_MIN_SIMILARITY + "}") double minSimilarity) {
         this.vectorStore = vectorStore;
         this.vectorFile = vectorFile;
         this.enabled = enabled;
+        this.minSimilarity = minSimilarity;
+    }
+
+    /** 便捷构造器（测试/默认阈值） */
+    public SemanticArchiveIndex(SimpleVectorStore vectorStore, String vectorFile, boolean enabled) {
+        this(vectorStore, vectorFile, enabled, DEFAULT_MIN_SIMILARITY);
     }
 
     public boolean isEnabled() {
@@ -60,6 +81,42 @@ public class SemanticArchiveIndex {
         }
     }
 
+    /**
+     * 全量重建索引：换 embedding 模型（维度变化）或首次启用语义层时调用。
+     *
+     * 批量写入后只落盘一次，避免逐条 persist 造成的 IO 放大。
+     * 失败同样降级——词法检索不受影响。
+     */
+    public void reindexAll(List<RequirementArchive> archives) {
+        if (!enabled || archives == null || archives.isEmpty()) return;
+        try {
+            List<String> documentIds = archives.stream().map(this::docId).toList();
+            vectorStore.delete(documentIds);
+            vectorStore.add(archives.stream()
+                    .map(a -> toDocument(a, docId(a)))
+                    .toList());
+            persist();
+            log.info("向量库已重建，共 {} 条归档需求", archives.size());
+        } catch (Exception e) {
+            log.warn("向量库重建失败，本次退回纯词法检索。条数={}", archives.size(), e);
+        }
+    }
+
+    /** 索引是否为空：用于识别"向量文件存在但内容不可用"的情况 */
+    public boolean isEmpty() {
+        if (!enabled) return true;
+        try {
+            return vectorStore.similaritySearch(SearchRequest.builder()
+                    .query("探测")
+                    .topK(1)
+                    .similarityThreshold(0.0)
+                    .build()).isEmpty();
+        } catch (Exception e) {
+            log.warn("向量库探测失败，视为空库", e);
+            return true;
+        }
+    }
+
     /** 语义召回：返回命中的 archiveId 列表，按相似度降序 */
     public List<String> search(String query, String projectKey, int topK) {
         if (!enabled || query == null || query.isBlank()) return List.of();
@@ -67,7 +124,7 @@ public class SemanticArchiveIndex {
             SearchRequest request = SearchRequest.builder()
                     .query(query)
                     .topK(topK)
-                    .similarityThreshold(0.0)
+                    .similarityThreshold(minSimilarity)
                     .filterExpression(META_PROJECT_KEY + " == '" + escape(projectKey) + "'")
                     .build();
             return vectorStore.similaritySearch(request).stream()

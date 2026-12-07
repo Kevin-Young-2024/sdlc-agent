@@ -12,4 +12,7 @@ public interface RequirementArchiveRepository {
     Optional<RequirementArchive> findById(String id, String projectKey);
 
     List<RequirementArchive> findByProject(String projectKey);
+
+    /** 全量读出：向量索引重建时用（换 embedding 模型后维度变化，旧向量必须重算） */
+    List<RequirementArchive> findAll();
 }

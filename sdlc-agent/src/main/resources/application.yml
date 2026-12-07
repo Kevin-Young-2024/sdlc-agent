@@ -14,14 +14,17 @@ spring:
           temperature: 0.3
 
     # 本地 ONNX embedding：语义召回用，无需额外 API Key。
-    # 模型与 tokenizer 放在项目内 models/ 目录，避免运行时联网下载。
+    # 默认 bge-small-zh-v1.5（中文专用，512 维）：实测中文近义改写召回 4/4 命中，
+    # 英文模型 all-MiniLM-L6-v2（384 维）为 3/4 且排序分差仅 0.037（噪声级）。
+    # 模型放在项目内 models/ 目录（setup-models.sh 一键下载），运行时零联网。
+    # 切换模型后维度会变：启动时检测到不一致会自动丢弃旧索引并从归档重建。
     embedding:
       transformer:
         onnx:
-          model-uri: file:./models/all-MiniLM-L6-v2/model.onnx
+          model-uri: file:${EMBEDDING_MODEL_DIR:./models/bge-small-zh-v1.5}/model.onnx
           model-output-name: last_hidden_state
         tokenizer:
-          uri: file:./models/all-MiniLM-L6-v2/tokenizer.json
+          uri: file:${EMBEDDING_MODEL_DIR:./models/bge-small-zh-v1.5}/tokenizer.json
         cache:
           enabled: false
 
@@ -57,6 +60,10 @@ app:
   semantic:
     enabled: ${SEMANTIC_ENABLED:true}
     vector-file: ${VECTOR_FILE:./data/vectors.json}
+    # 语义命中的相似度下限：低于此值视为无关，直接丢弃。
+    # 实测 bge-small-zh-v1.5：无关查询上限 0.3786，真实相关下限约 0.4975。
+    # 换模型后该值需重新标定（EmbeddingModelComparisonTest 可测）。
+    min-similarity: ${SEMANTIC_MIN_SIMILARITY:0.45}
 
 server:
   port: 18080

@@ -36,6 +36,8 @@ public class JdbcArchiveRepository implements RequirementArchiveRepository {
             "SELECT * FROM requirement_archive WHERE project_key = ? AND id = ?";
     private static final String FIND_BY_PROJECT_SQL =
             "SELECT * FROM requirement_archive WHERE project_key = ? ORDER BY passed_at DESC";
+    private static final String FIND_ALL_SQL =
+            "SELECT * FROM requirement_archive ORDER BY passed_at DESC";
 
     private final JdbcTemplate jdbcTemplate;
     // Spring Boot 4 默认注入 Jackson 3 的 JsonMapper（不是 Jackson 2 的 com.fasterxml）
@@ -80,6 +82,11 @@ public class JdbcArchiveRepository implements RequirementArchiveRepository {
     @Override
     public List<RequirementArchive> findByProject(String projectKey) {
         return jdbcTemplate.query(FIND_BY_PROJECT_SQL, this::mapRow, projectKey);
+    }
+
+    @Override
+    public List<RequirementArchive> findAll() {
+        return jdbcTemplate.query(FIND_ALL_SQL, this::mapRow);
     }
 
     private RequirementArchive mapRow(ResultSet rs, int rowNum) throws SQLException {
