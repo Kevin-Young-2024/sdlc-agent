@@ -1,0 +1,37 @@
+spring:
+  application:
+    name: sdlc-agent
+
+  # OpenAI 兼容协议：可接 OpenAI / DeepSeek / 通义 等
+  # API Key 必须通过环境变量注入，不要写在配置文件里
+  ai:
+    openai:
+      api-key: ${OPENAI_API_KEY}
+      base-url: ${OPENAI_BASE_URL:https://api.openai.com}
+      chat:
+        options:
+          model: ${OPENAI_MODEL:gpt-4o-mini}
+          temperature: 0.3
+
+  # Session 内存（2.1 新 API，替代 ChatMemory）
+  datasource:
+    url: jdbc:h2:mem:sdlc;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+
+  sql:
+    init:
+      mode: embedded
+
+# 只读工具可访问的仓库根目录。必须显式配置，不要依赖启动目录。
+app:
+  repository:
+    root: ${REPOSITORY_ROOT:${user.dir}}
+
+server:
+  port: 18080
+
+logging:
+  level:
+    org.springframework.ai: INFO

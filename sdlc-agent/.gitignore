@@ -1,0 +1,19 @@
+target/
+*.class
+
+# 本地密钥与环境变量文件，绝不提交
+.env
+.env.*
+!.env.example
+application-local.yml
+application-local.yaml
+application-prod.yml
+*.pem
+*.key
+*.jks
+*.keystore
+
+# IDE
+.idea/
+*.iml
+.vscode/

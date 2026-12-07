@@ -1,0 +1,26 @@
+# WorkBuddy 项目数据，不是代码
+.workbuddy/
+*.genie
+
+# Maven 构建产物
+target/
+
+# 密钥与本地配置
+.env
+.env.*
+!.env.example
+application-local.yml
+application-local.yaml
+application-prod.yml
+*.pem
+*.key
+*.jks
+*.keystore
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Office 临时文件
+~$*
