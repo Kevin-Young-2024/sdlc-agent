@@ -251,6 +251,7 @@ design → code → selfReview → [门禁] → END（PENDING，等人工审批�
 | worktree 删除时文件被占用（H2 踩过） | 删除重试 3 次 + 启动时清理残留 |
 | 模型产出编译不过 | 一期靠人工看 diff；二期加 `verifyBuild` 白名单命令 |
 | 磁盘增长 | 会话数上限 + 启动清理 `CREATED` 超 24h 的孤儿沙箱 |
+| **新建空仓库时 PR diff 偏大** | `auto_init=true` 保证 main 存在能建 PR，但远程 main 只有初始 README，本地项目分支未推上去时 PR 会显示「整个项目」作为新增。要拿到干净的增量 diff，需先把本地分支推到远程并把 `GITHUB_PR_BASE` 设为该分支名 |
 
 **明确不做**：
 
