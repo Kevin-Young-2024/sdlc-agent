@@ -28,6 +28,9 @@ spring:
 app:
   repository:
     root: ${REPOSITORY_ROOT:${user.dir}}
+  # 历史需求的逻辑隔离键，后续多租户时改为从请求上下文获取
+  project:
+    key: ${PROJECT_KEY:default}
 
 server:
   port: 18080

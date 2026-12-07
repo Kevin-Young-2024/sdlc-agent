@@ -1,5 +1,8 @@
 package com.example.sdlc.requirement;
 
+import com.example.sdlc.requirement.history.RequirementArchiveService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.stereotype.Service;
 
@@ -65,13 +68,19 @@ public class RequirementAnalysisService {
             只输出各维度分值，不要计算总分——总分由程序计算。
             """;
 
+    private static final Logger log = LoggerFactory.getLogger(RequirementAnalysisService.class);
+
     private final ChatClient chatClient;
     private final RepositoryReadTools readTools;
+    private final RequirementArchiveService archiveService;
     private final Map<String, InterviewSession> sessions = new ConcurrentHashMap<>();
 
-    public RequirementAnalysisService(ChatClient.Builder chatClientBuilder, RepositoryReadTools readTools) {
+    public RequirementAnalysisService(ChatClient.Builder chatClientBuilder,
+                                      RepositoryReadTools readTools,
+                                      RequirementArchiveService archiveService) {
         this.chatClient = chatClientBuilder.build();
         this.readTools = readTools;
+        this.archiveService = archiveService;
     }
 
     /** 开始一次新访谈，返回首轮追问 */
@@ -130,6 +139,12 @@ public class RequirementAnalysisService {
         // 需求门：纯代码判定
         if (score.passed()) {
             session.markPassed(spec, score);
+            // 旁路归档：失败不影响主流程，只记日志
+            try {
+                archiveService.archive(spec, score);
+            } catch (Exception e) {
+                log.warn("需求归档失败，不影响主流程。specId={}", spec.id(), e);
+            }
             String reply = "需求已通过评审，总分 " + score.total() + "。可以进入设计阶段。";
             return new InterviewResult(sessionId, reply, session.status(), spec, score);
         }
