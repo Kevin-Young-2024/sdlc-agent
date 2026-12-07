@@ -1,5 +1,6 @@
 package com.example.sdlc.requirement;
 
+import com.example.sdlc.requirement.history.HistoryReferenceProvider;
 import com.example.sdlc.requirement.history.RequirementArchiveService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -73,14 +74,17 @@ public class RequirementAnalysisService {
     private final ChatClient chatClient;
     private final RepositoryReadTools readTools;
     private final RequirementArchiveService archiveService;
+    private final HistoryReferenceProvider historyReference;
     private final Map<String, InterviewSession> sessions = new ConcurrentHashMap<>();
 
     public RequirementAnalysisService(ChatClient.Builder chatClientBuilder,
                                       RepositoryReadTools readTools,
-                                      RequirementArchiveService archiveService) {
+                                      RequirementArchiveService archiveService,
+                                      HistoryReferenceProvider historyReference) {
         this.chatClient = chatClientBuilder.build();
         this.readTools = readTools;
         this.archiveService = archiveService;
+        this.historyReference = historyReference;
     }
 
     /** 开始一次新访谈，返回首轮追问 */
@@ -89,9 +93,12 @@ public class RequirementAnalysisService {
         InterviewSession session = new InterviewSession(sessionId);
         sessions.put(sessionId, session);
 
+        // 自审步骤 8：只在开始访谈时检索一次历史参考，拼接进 user prompt。
+        // 参考段落由 HistoryReferenceProvider 做条数/长度截断并明确标注"仅供参考"。
+        String historicalContext = historyReference.render(rawRequirement);
         String reply = chatClient.prompt()
                 .system(INTERVIEW_SYSTEM_PROMPT)
-                .user("用户提出的需求是：" + rawRequirement + "\n\n请开始访谈。")
+                .user(historicalContext + "用户提出的需求是：" + rawRequirement + "\n\n请开始访谈。")
                 .call()
                 .content();
 

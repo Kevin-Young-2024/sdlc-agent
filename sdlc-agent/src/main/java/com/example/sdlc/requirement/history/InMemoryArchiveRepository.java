@@ -1,5 +1,6 @@
 package com.example.sdlc.requirement.history;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Repository;
 
 import java.util.Comparator;
@@ -7,8 +8,9 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** 内存归档实现。原型阶段使用，重启数据不丢失需求时可替换为 JDBC 实现。 */
+/** 默认归档实现：内存。重启不丢失需配置 app.archive.store=jdbc 切换到 JDBC 实现。 */
 @Repository
+@ConditionalOnProperty(name = "app.archive.store", havingValue = "memory", matchIfMissing = true)
 public class InMemoryArchiveRepository implements RequirementArchiveRepository {
 
     private final ConcurrentHashMap<String, RequirementArchive> store = new ConcurrentHashMap<>();

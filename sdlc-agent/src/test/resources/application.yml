@@ -1,0 +1,22 @@
+# 测试环境：src/test/resources 下同名文件会替换（不是合并）主配置，必须完整声明所需配置。
+# datasource 切回内存 H2，保证每个测试 JVM 数据隔离、互不污染。
+spring:
+  ai:
+    openai:
+      api-key: ${OPENAI_API_KEY:test-key}
+      chat:
+        options:
+          model: test-model
+          temperature: 0.3
+  datasource:
+    url: jdbc:h2:mem:sdlc-test;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  sql:
+    init:
+      mode: embedded
+
+app:
+  repository:
+    root: .

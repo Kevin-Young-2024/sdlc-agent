@@ -1,6 +1,6 @@
--- 历史需求归档表。当前使用内存实现，此脚本为未来 JDBC 实现预留。
+-- 历史需求归档表。app.archive.store=jdbc 时由 JdbcArchiveRepository 使用。
 -- outOfScope / openQuestions 使用 JSON 数组文本（Jackson 序列化格式）。
--- score 七维分拆列存储，便于后续按维度筛选。
+-- score 七维分拆列存储，便于后续按维度筛选；total_score 冗余存储便于 SQL 筛选。
 
 CREATE TABLE IF NOT EXISTS requirement_archive (
     project_key        VARCHAR(100)  NOT NULL,
@@ -20,6 +20,6 @@ CREATE TABLE IF NOT EXISTS requirement_archive (
     delivery_form      INT,
     total_score        INT,
     reasoning          CLOB,
-    passed_at          TIMESTAMP     NOT NULL,
+    passed_at          TIMESTAMP(9)  NOT NULL,
     PRIMARY KEY (project_key, id)
 );

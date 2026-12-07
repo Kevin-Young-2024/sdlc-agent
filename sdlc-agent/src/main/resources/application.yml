@@ -13,16 +13,17 @@ spring:
           model: ${OPENAI_MODEL:gpt-4o-mini}
           temperature: 0.3
 
-  # Session 内存（2.1 新 API，替代 ChatMemory）
+  # 文件型 H2：归档与 Session 重启不丢。
+  # 路径可用 DB_FILE 环境变量覆盖；测试环境通过 src/test/resources/application.yml 切回内存库。
   datasource:
-    url: jdbc:h2:mem:sdlc;DB_CLOSE_DELAY=-1
+    url: ${DB_FILE:jdbc:h2:file:./data/sdlc;DB_CLOSE_DELAY=-1}
     driver-class-name: org.h2.Driver
     username: sa
     password:
 
   sql:
     init:
-      mode: embedded
+      mode: always
 
 # 只读工具可访问的仓库根目录。必须显式配置，不要依赖启动目录。
 app:
@@ -31,6 +32,15 @@ app:
   # 历史需求的逻辑隔离键，后续多租户时改为从请求上下文获取
   project:
     key: ${PROJECT_KEY:default}
+  # 归档存储实现：memory（默认，重启丢失） / jdbc（重启不丢）
+  archive:
+    store: ${ARCHIVE_STORE:memory}
+  # 访谈历史参考注入（自审步骤 8）：仅在访谈开始时检索一次，控制 token 与延迟
+  history:
+    reference:
+      enabled: ${HISTORY_REFERENCE_ENABLED:true}
+      max-items: ${HISTORY_REFERENCE_MAX_ITEMS:3}
+      max-chars: ${HISTORY_REFERENCE_MAX_CHARS:160}
 
 server:
   port: 18080
