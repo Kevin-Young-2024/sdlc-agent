@@ -1,5 +1,6 @@
 package com.example.sdlc;
 
+import com.example.sdlc.workspace.WorkspaceException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -19,5 +20,12 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(IllegalStateException.class)
     public ResponseEntity<?> conflict(IllegalStateException e) {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", e.getMessage()));
+    }
+
+    /** 沙箱/审批流程：客户端错误 400，git 或 GitHub 侧失败 500 */
+    @ExceptionHandler(WorkspaceException.class)
+    public ResponseEntity<?> workspace(WorkspaceException e) {
+        HttpStatus status = e.isClientError() ? HttpStatus.BAD_REQUEST : HttpStatus.INTERNAL_SERVER_ERROR;
+        return ResponseEntity.status(status).body(Map.of("error", e.getMessage()));
     }
 }

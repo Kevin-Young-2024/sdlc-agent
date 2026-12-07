@@ -56,8 +56,8 @@ public class RepositoryPathGuard {
         }
     }
 
-    /** 供测试直接指定根目录 */
-    RepositoryPathGuard(String rootPath, boolean skipValidation) {
+    /** 供测试与沙箱守卫直接指定根目录 */
+    public RepositoryPathGuard(String rootPath, boolean skipValidation) {
         this.root = Paths.get(rootPath).toAbsolutePath().normalize();
     }
 

@@ -65,6 +65,33 @@ app:
     # 换模型后该值需重新标定（EmbeddingModelComparisonTest 可测）。
     min-similarity: ${SEMANTIC_MIN_SIMILARITY:0.45}
 
+  # Agent 写工具：默认关闭。
+  # 开启后模型可在一次性 git worktree 沙箱内改文件，主仓库工作区全程不受影响；
+  # 变更集必须经人工审批（绑定 diff 指纹）才能提交。生产环境不要开启。
+  agent:
+    write:
+      enabled: ${AGENT_WRITE_ENABLED:false}
+      workspace-dir: ${AGENT_WORKSPACE_DIR:./data/workspaces}
+      max-files-per-session: ${AGENT_MAX_FILES:20}
+      max-lines-per-file: ${AGENT_MAX_LINES_PER_FILE:2000}
+      max-diff-lines: ${AGENT_MAX_DIFF_LINES:5000}
+      git:
+        # HEAD 跟随当前分支，避免 main 不存在时建不出 worktree
+        base-branch: ${AGENT_BASE_BRANCH:HEAD}
+        branch-prefix: ai/
+        author-name: sdlc-agent
+        author-email: agent@local
+        approval-ttl-minutes: ${AGENT_APPROVAL_TTL_MINUTES:30}
+        # push / PR 默认关闭：需要显式打开，且必须提供 GITHUB_TOKEN
+        push-enabled: ${AGENT_PUSH_ENABLED:false}
+        pr-enabled: ${AGENT_PR_ENABLED:false}
+        remote: origin
+        # 留空则从 git remote url 解析
+        github-owner: ${GITHUB_OWNER:}
+        github-repo: ${GITHUB_REPO:}
+        pr-base-branch: ${GITHUB_PR_BASE:main}
+        token-env: GITHUB_TOKEN
+
 server:
   port: 18080
 

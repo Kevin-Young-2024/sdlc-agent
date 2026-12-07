@@ -2,6 +2,9 @@
 .workbuddy/
 *.genie
 
+# 运行时数据：H2 数据库、向量索引、Agent 沙箱 worktree
+data/
+
 # Maven 构建产物
 target/
 

@@ -1,0 +1,355 @@
+# 方案 002：Agent 写工具（沙箱 + 审批门）
+
+**状态**：待评审
+**前置**：`RepositoryReadTools`（4 个只读工具）、`RepositoryPathGuard`、需求→设计 Graph
+**范围**：只做工具层与审批闭环，不改动已有读路径代码
+
+---
+
+## 一句话结论
+
+模型只拥有「在一次性沙箱里改文件」的能力，**不拥有任何 git 能力**；变更集由服务层在会话结束时自动采集，经人审批后才允许提交。审批门设在「落地」边界，不设在「写入」边界。
+
+---
+
+## 1. 要解决的问题
+
+只读工具让模型能看懂仓库，但无法产出代码。加写工具时真正的风险不是「模型写错代码」，而是三件事：
+
+| 风险 | 后果 | 传统做法的失效点 |
+| --- | --- | --- |
+| 污染主工作区 | 用户未提交的改动被覆盖，无法区分人改还是 AI 改 | 直接 `writeFile` 到仓库 |
+| 越权改动 | 模型改 CI 配置、提权脚本、依赖版本，形成供应链投毒 | 路径守卫只管「不能出仓库」，不管「仓库内哪些不能碰」 |
+| 审批退化 | 每次写都问人 → 一次重构 30 次确认 → 人变成点确认的机器 | 逐操作审批 |
+
+所以方案的重心不是「怎么让模型写文件」，而是 **怎么让写入成为一个可丢弃、可审计、只需审批一次的动作**。
+
+---
+
+## 2. 四条核心决策
+
+### 决策 1：沙箱用 `git worktree`，不用复制目录、不原地改
+
+每次 Agent 会话创建一个独立工作副本，主仓库工作区在任何时刻都不被触碰。
+
+| 方案 | 隔离性 | 磁盘成本 | 丢弃成本 | 能否并行 | 结论 |
+| --- | --- | --- | --- | --- | --- |
+| 复制整个仓库 | 完全 | 全量副本（含 node_modules/target） | 删目录 | 可以 | 太慢 |
+| 原地改 + stash | 无 | 0 | 可能丢用户改动 | 不能 | 否决 |
+| **git worktree** | 完全 | 仅一份工作区，对象库共享 | `git worktree remove --force` | 可以 | **采用** |
+
+worktree 的额外好处：天然带分支、天然有 `baseCommit` 概念、`git diff` 直接可用（省掉自己算 diff）。
+
+### 决策 2：模型不持有任何 git 工具，也没有「提交」工具
+
+模型只有 4 个文件写工具。`git add/commit/branch/push/PR` 全部在服务层，模型无法触达。
+
+这条是审批门能成立的前提：如果模型能自己 commit，审批门就是装饰品——它可以先 commit 再 push，绕开整个流程。
+
+### 决策 3：变更集由服务层自动采集，不靠模型「申报」
+
+模型跑完自然语言总结后，服务层直接 `git status --porcelain` + `git diff` 收集真实变更，生成 `ChangeSet`。
+
+比让模型调用 `proposeDelivery(files)` 更可靠：模型的自述和磁盘实际状态可能不一致，以磁盘为准。
+
+### 决策 4：审批绑定 diff 指纹，不绑定会话
+
+审批时记录 `diffHash`，commit 前重新计算并比对。不一致就拒绝，要求重新审批。
+
+堵住的漏洞：审批的是 diff A，审批之后模型又被调用一次改了文件，然后拿旧 token 提交 diff B。
+
+---
+
+## 3. 架构分层
+
+```
+Controller (REST)
+    │
+    ├── WorkspaceService      创建/查询/丢弃沙箱，管 worktree 生命周期
+    ├── ChangeSetService      采集变更、算 diff 指纹、状态流转
+    └── DeliveryService       审批校验 → commit → (可选) push / PR
+              │
+              ▼
+        WorkspaceSandbox      git worktree 封装，唯一能执行 git 的组件
+              │
+              ▼
+        RepositoryWriteTools  @Tool 注解，模型唯一能看到的写能力
+              │
+              ▼
+        SandboxPathGuard      基础守卫(复用) + 写向规则(新增)
+```
+
+`RepositoryPathGuard` **不改动**，新建 `SandboxPathGuard` 组合它：先跑基础校验（越界/敏感目录/符号链接），再叠加写向规则。零回归风险（现有 62 个测试不受影响）。
+
+---
+
+## 4. 工具清单
+
+### 给模型的（4 个）
+
+| 工具 | 签名 | 说明 |
+| --- | --- | --- |
+| `writeFile` | `(path, content, reason)` | 新建或整体覆盖。新文件首选 |
+| `replaceInFile` | `(path, oldText, newText, reason)` | **精确替换，主力工具**。`oldText` 必须唯一匹配，否则报错不落盘 |
+| `deleteFile` | `(path, reason)` | 删除。`reason` 必填，进审计日志 |
+| `moveFile` | `(from, to, reason)` | 重命名/移动 |
+
+`replaceInFile` 是主力，因为整体覆盖整个文件最容易把无关代码改坏（缩进、换行风格、无关导入）。触发替换前记录原文件 EOL 风格（CRLF/LF），写回时保持一致。
+
+### 不给模型的（服务层）
+
+| 动作 | 位置 | 触发方式 |
+| --- | --- | --- |
+| 采集变更集 | `ChangeSetService.collect()` | 会话结束自动 |
+| `git add` / `commit` | `DeliveryService.commit()` | 审批通过后 |
+| 建分支 / `push` | `DeliveryService.push()` | 审批通过后，配置开关 |
+| 提 PR | `DeliveryService.openPr()` | 需要远程仓库 + gh，一期只留接口 |
+
+---
+
+## 5. 状态流转
+
+```
+CREATED ──write──> DIRTY ──collect──> PENDING ──approve──> APPROVED ──commit──> COMMITTED
+                     ↑                   │                                          │
+                     │                reject                                       push(可选)
+                     └────── 继续改 ──────┘                                          ▼
+                                                                                 PUSHED
+任意状态 ──discard──> DESTROYED（worktree 删除，磁盘无残留）
+```
+
+关键约束：
+
+- `PENDING` 状态下沙箱只读，写工具返回 409，逼迫「先审批、再继续改」
+- `APPROVED` 有 TTL（默认 30 分钟），过期需重新审批
+- `commit` 前检测 base 漂移：主仓库 base 分支若已前进，拒绝并提示，不自动 rebase
+
+---
+
+## 6. 安全护栏
+
+### 6.1 写禁止路径（在只读规则之上新增）
+
+| 路径 | 理由 |
+| --- | --- |
+| `.git/**` | 可写 hooks/config 直接执行任意代码 |
+| `.github/workflows/**`、`.gitlab-ci.yml`、`Jenkinsfile` | 改 CI = 拿 CI 的凭证 |
+| `pom.xml`、`build.gradle*`、`package.json` 的依赖段 | 依赖投毒 |
+| `.env*`、`*.pem`、`*.key`、`*.jks` | 凭证 |
+| `Dockerfile`、`docker-compose*` | 容器逃逸面 |
+
+### 6.2 写入内容扫描
+
+命中即拒绝，不落盘：`sk-` 开头密钥、`AKIA`、`ghp_`/`github_pat_`、`-----BEGIN * PRIVATE KEY-----`。
+
+### 6.3 体积上限
+
+| 限制 | 默认值 | 目的 |
+| --- | --- | --- |
+| 单文件行数 | 2000 | 防模型吐垃圾 |
+| 单会话文件数 | 20 | 防失控 |
+| 单会话 diff 行数 | 5000 | 防「重写整个项目」 |
+| 扩展名白名单 | 源码/配置/文档 | 防写二进制 |
+
+超限时工具返回明确错误，让模型自己收敛，而不是静默截断。
+
+### 6.4 可选：沙箱内编译验证
+
+`verifyBuild()` 只接受**硬编码白名单命令**（`mvn -q -o compile`、`npm test`），不接受模型传任意命令，超时 120s，输出回灌给模型自修。一期不开，二期按需。
+
+---
+
+## 7. 配置
+
+```yaml
+app:
+  agent:
+    write:
+      enabled: ${AGENT_WRITE_ENABLED:false}     # 默认关闭，生产 profile 强制 false
+      workspace-dir: ${AGENT_WORKSPACE_DIR:./data/workspaces}
+      max-files-per-session: 20
+      max-lines-per-file: 2000
+      max-diff-lines: 5000
+      allowed-extensions: [.java, .kt, .xml, .yml, .yaml, .properties, .json, .sql, .md, .js, .ts, .py, .go, .rs, .html, .css, .vue]
+    git:
+      base-branch: ${AGENT_BASE_BRANCH:main}
+      branch-prefix: ai/
+      author-name: sdlc-agent
+      author-email: agent@local
+      approval-ttl-minutes: 30
+      push-enabled: false
+      pr-enabled: false
+```
+
+---
+
+## 8. 接口
+
+| 方法 | 端点 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/agent/workspaces` | 建沙箱，返回 `workspaceId` + `baseCommit` |
+| `GET` | `/api/agent/workspaces/{id}` | 沙箱状态 + 已改文件列表 |
+| `GET` | `/api/agent/workspaces/{id}/changes` | 采集并返回 `ChangeSet`（含 unified diff） |
+| `POST` | `/api/agent/workspaces/{id}/approve` | 审批，返回一次性 `approvalToken`（绑 diffHash） |
+| `POST` | `/api/agent/workspaces/{id}/reject` | 驳回，附理由 |
+| `POST` | `/api/agent/workspaces/{id}/commit` | 携带 token，校验 diffHash → commit |
+| `DELETE` | `/api/agent/workspaces/{id}` | 丢弃，删 worktree |
+
+`enabled=false` 时整个 `AgentWriteController` 不注册（`@ConditionalOnProperty`），生产环境不暴露攻击面。
+
+---
+
+## 9. 与 Graph 的接入
+
+```
+design → code → selfReview → [门禁] → END（PENDING，等人工审批）
+```
+
+- `code` 节点：输入 `DesignSpec`，跑「模型 + 4 个写工具」的循环，输出 `workspaceId`
+- `selfReview` 节点：用只读工具看 diff 做对抗式自审（复用设计阶段模式），输出问题清单
+- 门禁不通过 → 回到 `code` 继续改同一沙箱（不新建，避免变更集碎片化）
+
+**审批不进图**。Graph `invoke` 是同步的，人工审批是异步的。一期用「图外审批」：图跑到 `END` 返回 `ChangeSet`，人审批走 REST。二期若需图内断点续跑，再引入 `MemorySaver` + `interrupt`，属额外改造。
+
+---
+
+## 10. 测试计划
+
+| 测试 | 验证点 |
+| --- | --- |
+| `WorkspaceSandboxTest` | 建→写→主仓库 `git status` 干净→丢弃→`git worktree list` 复原 |
+| `SandboxPathGuardTest` | `../../etc/passwd`、`C:\Windows\x`、`.git/hooks/pre-commit`、`.github/workflows/ci.yml`、`pom.xml` 全部拒绝 |
+| `SecretScanTest` | 写入含 `sk-`、`BEGIN PRIVATE KEY` 被拒且磁盘无痕迹 |
+| `ReplaceInFileTest` | `oldText` 不存在 / 多处匹配 → 报错不落盘；CRLF 保持 |
+| `ChangeSetTest` | diff 统计正确；超上限拒绝 |
+| `ApprovalGateTest` | 未审批 commit → 403；审批后改文件 → diffHash 不匹配 → 拒绝；token 过期 → 拒绝 |
+| `WriteToolsDisabledTest` | `enabled=false` 时 bean 不存在、端点 404 |
+| 集成 | `@SpringBootTest` 起上下文不报错 |
+
+沿用已有教训：测试 teardown 临时目录 `deleteOnExit` 兜底；`@AutoConfigureMockMvc` 包名是 Boot 4 的新包。
+
+---
+
+## 11. 实施分期
+
+| 阶段 | 内容 | 可独立验收 |
+| --- | --- | --- |
+| P1 | `WorkspaceSandbox` + `SandboxPathGuard` + 4 个写工具 | curl 让模型改一个 README，主仓库不受影响 |
+| P2 | `ChangeSet` + 审批 REST + 本地 commit | 完整走一遍：改→看 diff→审批→提交→丢弃 |
+| P3 | 挂 Graph `code` + `selfReview` 节点 | 从需求一路跑到待审批变更集 |
+| P4 | push + PR | 需远程仓库与凭证，当前仓库无 remote，一期只留接口 |
+
+建议按 P1 → P2 先落地，跑通再进 P3。
+
+---
+
+## 12. 风险与不做的部分
+
+| 风险 | 应对 |
+| --- | --- |
+| Windows 路径含中文（当前路径 `D:\公司\code\...`） | git 2.55 实测可用；worktree 目录用 ASCII 名 `ws-{uuid}`，不用项目名 |
+| worktree 删除时文件被占用（H2 踩过） | 删除重试 3 次 + 启动时清理残留 |
+| 模型产出编译不过 | 一期靠人工看 diff；二期加 `verifyBuild` 白名单命令 |
+| 磁盘增长 | 会话数上限 + 启动清理 `CREATED` 超 24h 的孤儿沙箱 |
+
+**明确不做**：
+
+- 不给模型 `runCommand`（任意命令执行是新攻击面，且和「写工具」是两件事）
+- 不做多会话并发写同一分支的冲突合并（worktree 各自独立分支，冲突留给人）
+- 不自动 rebase、不自动解决冲突
+
+---
+
+## 13. 已确认决策
+
+| 议题 | 结论 |
+| --- | --- |
+| 写工具默认状态 | 默认关闭 `enabled: false`，验证时用 `AGENT_WRITE_ENABLED=true` 显式开启 |
+| 写代码用哪个模型 | 复用当前 `ChatClient`（DeepSeek），不单独配置 `write.model` |
+| P4 PR 环节 | 直接接 GitHub，代码已实现（`GitHubClient`），需 `GITHUB_TOKEN` 与 owner/repo |
+
+---
+
+## 14. 实现进度
+
+### 已完成（P1 + P2）
+
+| 组件 | 职责 |
+| --- | --- |
+| `WriteProperties` | `app.agent.write.*` 配置绑定 |
+| `GitCommand` | 唯一执行 git 的入口，`GIT_TERMINAL_PROMPT=0` + 超时 60s |
+| `WorkspaceSandbox` | worktree 生命周期、变更集采集、diff 指纹、base 漂移检测 |
+| `SandboxPathGuard` | 只读守卫 + 写向规则（CI/依赖/容器/密钥/扩展名白名单）+ 凭据扫描 |
+| `SessionBudget` | 单文件行数、文件数、体积配额 |
+| `ManagedWorkspace` | 状态机（CREATED/DIRTY/PENDING/APPROVED/COMMITTED）+ 审批凭证 |
+| `RepositoryWriteTools` | 4 写 2 读，按会话绑定沙箱 |
+| `WorkspaceRegistry` | 沙箱注册表 + 启动清理孤儿 worktree + 关闭时清理 |
+| `ChangeSet` / `FileChange` | 变更集与逐文件摘要 |
+| `DeliveryService` | 冻结 → 审批 → commit → push → PR |
+| `GitHubClient` | 仓库自建、PR 创建；token 只从环境变量读 |
+| `CodeService` | 模型 + 写工具的 ReAct 循环，变更集自动采集 |
+| `AgentWriteController` | 9 个端点，`enabled=false` 时整类不注册 |
+
+### 测试
+
+`WorkspaceSandboxTest`(8)、`SandboxPathGuardTest`(9)、`RepositoryWriteToolsTest`(14)、`ApprovalFlowTest`(9)、`WriteToolsDisabledTest`(4)。
+
+### 环境注意
+
+Maven 默认指向 JDK 8（`platform encoding: GBK`），会把 UTF-8 源码读成乱码。编译前必须：
+
+```bash
+export JAVA_HOME="/c/Program Files/Microsoft/jdk-21.0.13.103-hotspot"
+```
+
+`pom.xml` 里已显式配置 `maven-compiler-plugin` 的 `<encoding>UTF-8</encoding>` 作为兜底。
+
+另外两处实测修正：
+
+- **中文路径可用**：在当前 `D:\公司\code\全流程开发系统` 上实测 `git worktree add` 正常，沙箱内新建的文件只出现在沙箱里，主仓库不受影响。
+- **`data/` 需要忽略**：沙箱目录放在项目内 `./data/workspaces`，会被主仓库识别为未跟踪目录。`.gitignore` 已补 `data/`（同时解决 H2 数据库文件被 git 看到的问题）。
+
+### 待做（P3）
+
+Graph 的 `code` 节点与 `selfReview` 节点尚未接入，当前通过 `POST /api/agent/workspaces/{id}/implement` 触发编码。
+
+---
+
+## 15. 验证方式
+
+```bash
+export JAVA_HOME="/c/Program Files/Microsoft/jdk-21.0.13.103-hotspot"
+export AGENT_WRITE_ENABLED=true
+mvn spring-boot:run
+
+# 1. 建沙箱
+curl -X POST localhost:18080/api/agent/workspaces
+# {"workspaceId":"ws-xxxx","branch":"ai/ws-xxxx","baseCommit":"..."}
+
+# 2. 让模型写
+curl -X POST localhost:18080/api/agent/workspaces/ws-xxxx/implement \
+  -H 'Content-Type: application/json' \
+  -d '{"instruction":"在 README.md 末尾加一节「快速开始」，说明如何构建与运行"}'
+
+# 3. 看变更集
+curl localhost:18080/api/agent/workspaces/ws-xxxx/changes
+
+# 4. 冻结 + 审批
+curl -X POST localhost:18080/api/agent/workspaces/ws-xxxx/submit
+curl -X POST localhost:18080/api/agent/workspaces/ws-xxxx/approve
+# {"token":"...","diffHash":"..."}
+
+# 5. 提交
+curl -X POST localhost:18080/api/agent/workspaces/ws-xxxx/commit \
+  -H 'Content-Type: application/json' -d '{"token":"...","message":"docs: 新增快速开始"}'
+
+# 6. 推送 + PR（需 GITHUB_TOKEN / AGENT_PUSH_ENABLED / AGENT_PR_ENABLED）
+curl -X POST localhost:18080/api/agent/workspaces/ws-xxxx/push
+curl -X POST localhost:18080/api/agent/workspaces/ws-xxxx/pull-request \
+  -H 'Content-Type: application/json' -d '{"title":"docs: 新增快速开始"}'
+
+# 7. 丢弃（不提交的话）
+curl -X DELETE localhost:18080/api/agent/workspaces/ws-xxxx
+```
+
+全程 `git status` 在主仓库应当始终保持干净。
