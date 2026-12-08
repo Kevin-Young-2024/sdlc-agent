@@ -44,7 +44,7 @@ class InterviewSessionStoreTest {
         props.setEscalatedTtl(Duration.ofHours(12));
         props.setBatchSize(10);
         clock = new MutableClock(NOW);
-        store = new InterviewSessionStore(ownership, props, clock);
+        store = new InterviewSessionStore(ownership, new InMemoryInterviewSessionRepository(), props, clock);
     }
 
     @Test

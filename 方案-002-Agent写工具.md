@@ -629,3 +629,66 @@ X-User-Signature: hex(HMAC-SHA256(secret, userId + "\n" + timestamp))
 - 签名密钥轮换（`kid` 多密钥）未做，改密钥需重启；
 - 网关与服务时钟不同步会导致 5 分钟窗口内的合法请求被拒，需 NTP；
 - 会话仍在内存，重启后会话、归属、未决审批一起丢（TTL 不改变这一点）。
+
+---
+
+## 24. P10：会话与审批断点持久化（2026-12-08）
+
+### 24.1 会话落库
+
+| 层 | 组件 | 职责 |
+| --- | --- | --- |
+| 接口 | `InterviewSessionRepository` | 存/取/删 + 按访问时间过滤，只关心序列化 |
+| 生产 | `JdbcInterviewSessionRepository` | H2 `interview_session` 表，MERGE 幂等 |
+| 测试 | `InMemoryInterviewSessionRepository` | 行为一致但不跨重启，做深拷贝防外部改内部实例 |
+| 编排 | `InterviewSessionStore` | 内存为主 + 写库；TTL、归属、续期都在这里 |
+| 启动 | `SessionBootstrap` | `ApplicationRunner` 里恢复，失败不拦启动 |
+
+写库时机：**创建、首轮对话、每轮追问、过门、回炉、转人工**——即每次状态变更后同步 MERGE。这是有意选的"每次同步写"而不是批量回写：会话量小，丢一次变更的代价比多一次写库高。
+
+`spec` / `score` 以 JSON 存 CLOB 而不是拆成固定列。它们是与模型交互的契约对象，字段会随需求演进，拆列会导致频繁改表。
+
+**写库失败不阻断业务**，只记 ERROR。访谈不该因为一次 DB 抖动就失败，但必须留下可查痕迹。
+
+### 24.2 审批断点持久化
+
+三处改动缺一不可：
+
+1. **检查点**：`MemorySaver` → 官方 `H2Saver`（同一 DataSource，`CREATE_IF_NOT_EXISTS` 自建表）。`app.session.store=memory` 时退回内存。
+2. **挂起索引**：原本是 Controller 里的 `ConcurrentHashMap`，重启即丢。现在落 `approval_thread` 表，`status`/`decide` 从库里读。
+3. **归属绑定**：`ApprovalOwnership` 仍是进程内状态，新增 `ApprovalRecoveryBootstrap` 在启动时按库里的 owner 重建，并清理超过审批有效期的僵尸记录。
+
+不做第 3 步的话，重启后 fail-closed 会拒绝所有人——断点存了却谁也恢复不了。
+
+### 24.3 一个必须修的连带问题：沙箱被停机主动销毁
+
+前两步做完后实测，重启后 `decide` 报"沙箱不存在"。根因不是持久化没做对，而是 `WorkspaceRegistry.@PreDestroy` 会在应用停止时 `destroy()` 所有 worktree——检查点还在，沙箱里的变更集已经被删了。
+
+改正：
+
+- **停机不再销毁**：只清内存引用，日志说明"保留 N 个沙箱以便重启后恢复"；
+- **停机后可重新挂载**：新增 `WorkspaceSandbox.reattach()`，按 id/branch 把磁盘上的 worktree 接回注册表，并 `git worktree repair` 兜住"进程被 kill 导致未登记"的情况；
+- **启动清理改为只清 7 天前的孤儿**：原来是无差别删除所有 `ws-*` 目录，会把即将恢复的沙箱一起删掉；
+- **`decide` 自动重新挂载**：`issueApproval` 前先看目录是否还在，在就 reattach。
+
+重新挂载后的 base 漂移检测也要改：`baseCommit` 此时是 merge-base，不能直接和 base 的 tip 比，改成判断"base 的 tip 是否仍是当前 HEAD 的祖先"。
+
+### 24.4 验证
+
+真实重启（停进程 → 重启 → 继续操作），不只是单测：
+
+| 场景 | 结果 |
+| --- | --- |
+| 建会话 → 停 → 启 → 查 | `从存储恢复 1 个访谈会话`，HTTP 200，`round=1`、访谈记录完整 |
+| 重启后归属 | alice 200 / bob 403，说明归属随会话一起恢复 |
+| 建审批断点 → 停 → 启 → 查 | `恢复 1 个待审批线程的归属绑定`，`waiting=true`，变更集与 diffHash 一致 |
+| 重启后 `decide approved` | 返回 `APPROVED` + 一次性 token |
+| 用该 token `commit` | 成功，`commitSha=cfa8704` |
+
+测试：新增 19 个用例（会话持久化 10、JDBC 仓储 5、沙箱重新挂载 4），全套 **232 个通过**（227 执行 + 5 集成跳过）。
+
+### 24.5 仍未覆盖
+
+- 会话仓储只做 H2，没有多实例共享锁：多副本部署时同一 sessionId 可能被两个实例同时推进；
+- `approval_thread` 的僵尸清理依赖启动扫描，长时间不重启的实例不会自动回收；
+- 沙箱目录靠 7 天窗口兜底，异常中断产生的目录最长会残留一周。

@@ -36,15 +36,24 @@ public class WorkspaceSandbox {
     private final String baseCommit;
     private final String baseRef;
     private final WriteProperties props;
+    /** base 漂移检测用的引用名；重新挂载时才有值 */
+    private final String driftBaseRef;
 
     private WorkspaceSandbox(String id, Path dir, Path mainRepo, String branch,
                              String baseCommit, String baseRef, WriteProperties props) {
+        this(id, dir, mainRepo, branch, baseCommit, baseRef, props, null);
+    }
+
+    private WorkspaceSandbox(String id, Path dir, Path mainRepo, String branch,
+                             String baseCommit, String baseRef, WriteProperties props,
+                             String driftBaseRef) {
         this.id = id;
         this.dir = dir;
         this.mainRepo = mainRepo;
         this.branch = branch;
         this.baseCommit = baseCommit;
         this.baseRef = baseRef;
+        this.driftBaseRef = driftBaseRef;
         this.props = props;
     }
 
@@ -79,6 +88,33 @@ public class WorkspaceSandbox {
         return new WorkspaceSandbox(id, dir, mainRepo, branch, commit, base, props);
     }
 
+    /**
+     * 重新挂载已存在的沙箱（进程重启后用）。
+     *
+     * 与 {@link #create} 的区别：不再 worktree add，只把磁盘上已有的工作区
+     * 重新纳入注册表。worktree 目录在重启后通常还在，只是进程内的引用丢了。
+     *
+     * baseCommit 从分支与 base 的 merge-base 反推，用于判断 base 是否漂移。
+     */
+    public static WorkspaceSandbox reattach(Path mainRepo, WriteProperties props,
+                                            String id, String branch, String baseRef) {
+        Path dir = Paths.get(props.getWorkspaceDir()).toAbsolutePath().normalize().resolve(id);
+        if (!Files.isDirectory(dir)) {
+            throw new WorkspaceException("沙箱目录不存在，无法重新挂载: " + dir, true);
+        }
+        String resolvedBase = (baseRef == null || baseRef.isBlank()) ? "HEAD" : baseRef;
+        // worktree 可能没被 git 登记（进程被 kill 导致），补一次 repair 让 git 能识别
+        GitCommand.run(mainRepo, "worktree", "repair", dir.toString());
+
+        String head = GitCommand.runOrThrow(dir, "rev-parse", "HEAD").output().trim();
+        GitCommand.Result mergeBase = GitCommand.run(dir, "merge-base", head, resolvedBase);
+        String baseCommit = mergeBase.ok() ? mergeBase.output().trim() : head;
+
+        log.info("沙箱已重新挂载 id={} branch={} dir={} head={}", id, branch, dir, head);
+        return new WorkspaceSandbox(id, dir, mainRepo, branch, head, baseCommit,
+                props, resolvedBase);
+    }
+
     /** 采集变更集。stage 只发生在沙箱 index，不影响主仓库 */
     public ChangeSet collect() {
         GitCommand.runOrThrow(dir, "add", "-A");
@@ -102,8 +138,30 @@ public class WorkspaceSandbox {
 
     /** base 是否已漂移（主仓库有新提交）。漂移时拒绝提交，不自动 rebase */
     public boolean baseMoved() {
+        // 重新挂载后 baseCommit 是 merge-base，不能用它和 base 的最新提交直接比；
+        // 改用「base 的最新提交是否仍在当前分支祖先链上」判断：不在即漂移
+        if (driftBaseRef != null) {
+            GitCommand.Result merged = GitCommand.run(dir, "merge-base", "--is-ancestor",
+                    driftBaseRef, "HEAD");
+            if (merged.ok()) {
+                // 以 base 当前指向为基准是否还在 HEAD 祖先里，需要反过来查
+                GitCommand.Result baseHead = GitCommand.run(mainRepo, "rev-parse",
+                        driftBaseRef + "^{commit}");
+                if (!baseHead.ok()) {
+                    return true;
+                }
+                String baseTip = baseHead.output().trim();
+                return !baseTip.equals(baseCommit) && !isAncestor(baseTip, baseCommit);
+            }
+            return true;
+        }
         GitCommand.Result current = GitCommand.run(mainRepo, "rev-parse", baseRef + "^{commit}");
         return !current.ok() || !current.output().trim().equals(baseCommit);
+    }
+
+    /** candidate 是否为 descendant 的祖先 */
+    private boolean isAncestor(String candidate, String descendant) {
+        return GitCommand.run(dir, "merge-base", "--is-ancestor", candidate, descendant).ok();
     }
 
     /** 当前分支是否有未提交改动 */

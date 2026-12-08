@@ -28,6 +28,10 @@ app:
     enabled: false
     vector-file: ./target/test-vectors.json
 
+  # 测试默认内存会话存储：不依赖 schema 顺序，单测更轻
+  session:
+    store: memory
+
   # 测试默认走裸请求头模式：无需为每个用例造签名。
   # 签名相关的行为由 IdentitySignatureVerifierTest / RequestIdentityTest 单独覆盖。
   agent:

@@ -110,6 +110,8 @@ app:
   # 访谈会话 TTL：会话与归属映射都在内存里，按状态分档淘汰，避免无界增长。
   # 定时清理间隔由 Spring 直接读取下面两个毫秒值（@Scheduled 不支持 Duration 字符串）。
   session:
+    # 会话快照存储：jdbc（默认，重启不丢） / memory（测试与无库本地运行）
+    store: ${SESSION_STORE:jdbc}
     eviction-enabled: ${SESSION_EVICTION_ENABLED:true}
     cleanup-interval: ${SESSION_CLEANUP_INTERVAL:5m}
     cleanup-interval-ms: ${SESSION_CLEANUP_INTERVAL_MS:300000}

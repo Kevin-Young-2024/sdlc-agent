@@ -50,6 +50,8 @@ class WorkflowApprovalOwnershipTest {
     private IdentityProperties props;
     private ApprovalOwnership ownership;
     private SessionOwnership sessionOwnership;
+    @Mock
+    private ApprovalThreadRepository pendingRepository;
     private WorkflowApprovalController controller;
 
     @BeforeEach
@@ -61,7 +63,7 @@ class WorkflowApprovalOwnershipTest {
         controller = new WorkflowApprovalController(
                 graph, registry, analysisService,
                 new RequestIdentity(props, new IdentitySignatureVerifier(props)),
-                ownership, sessionOwnership);
+                ownership, sessionOwnership, pendingRepository, writeProps());
     }
 
     @Test
@@ -141,6 +143,10 @@ class WorkflowApprovalOwnershipTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(response.getBody().toString()).doesNotContain("workspaceId", "approvalToken", "diffHash");
+    }
+
+    private static com.example.sdlc.workspace.WriteProperties writeProps() {
+        return new com.example.sdlc.workspace.WriteProperties();
     }
 
     private static WorkflowApprovalController.StartRequest specRequest(String threadId) {

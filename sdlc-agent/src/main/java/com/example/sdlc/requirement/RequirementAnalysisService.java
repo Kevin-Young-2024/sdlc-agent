@@ -91,6 +91,11 @@ public class RequirementAnalysisService {
         this.sessionStore = sessionStore;
     }
 
+    /** 启动时从持久层恢复未过期会话，由 {@link SessionBootstrap} 调用 */
+    public int restoreSessions() {
+        return sessionStore.restore();
+    }
+
     /**
      * 开始一次新访谈，返回首轮追问。
      *
@@ -112,6 +117,8 @@ public class RequirementAnalysisService {
                 .content();
 
         session.appendExchange(rawRequirement, reply);
+        // 首轮对话也要落库：否则重启后会话在、但访谈记录是空的
+        sessionStore.save(session);
         return new InterviewResult(sessionId, reply, session.status(), null, null);
     }
 
@@ -144,6 +151,7 @@ public class RequirementAnalysisService {
             if (!session.canContinue()) {
                 session.markEscalated();
             }
+            sessionStore.save(session);
             return new InterviewResult(sessionId, reply, session.status(), spec, null);
         }
 
@@ -152,6 +160,7 @@ public class RequirementAnalysisService {
         // 需求门：纯代码判定
         if (score.passed()) {
             session.markPassed(spec, score);
+            sessionStore.save(session);
             // 旁路归档：失败不影响主流程，只记日志
             try {
                 archiveService.archive(spec, score);
@@ -164,10 +173,13 @@ public class RequirementAnalysisService {
 
         // 未通过：携带缺项回炉
         session.markRefining(spec, score);
+        sessionStore.save(session);
         String reply = "当前可行性总分 " + score.total() + "（需 ≥ " + FeasibilityScore.PASS_THRESHOLD
                 + "）。请针对低分维度补充信息。";
         if (!session.canContinue()) {
             session.markEscalated();
+            // 回炉后轮次耗尽会转人工，状态已变，需再存一次
+            sessionStore.save(session);
             reply = "已达到最大访谈轮次，需求仍不达标，转人工处理。最终得分 " + score.total() + "。";
         }
         return new InterviewResult(sessionId, reply, session.status(), spec, score);

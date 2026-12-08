@@ -3,11 +3,17 @@ package com.example.sdlc.graph;
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.CompileConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
+import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.h2.CreateOption;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.h2.H2Saver;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+
+import javax.sql.DataSource;
 
 import java.util.Map;
 
@@ -21,7 +27,9 @@ import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
  *                                    ↑                      ├─ passed → approval → END
  *                                    └────── retry ──────────┴─ escalated → END
  *
- * approval 节点默认直通；只有 pauseForApproval=true 时才用 MemorySaver 挂起等人工决策。
+ * approval 节点默认直通；只有 pauseForApproval=true 时才挂起等人工决策。
+ * 检查点默认落 H2（H2Saver），进程重启后未决审批仍可恢复；
+ * app.session.store=memory 时退回 MemorySaver。
  * 恢复后的冻结变更集、token 发放仍走既有 WorkspaceRegistry，图内不放一次性凭证。
  *
  * 与需求→设计图分开注册有两个原因：
@@ -40,8 +48,9 @@ public class CodeWorkflowConfig {
             RefineNode refineNode,
             CodeNode codeNode,
             SelfReviewNode selfReviewNode) throws Exception {
+        // 拓扑单测只要图结构，不给检查点持久化
         return requirementToCodeGraph(scoreNode, designNode, refineNode, codeNode,
-                selfReviewNode, new ApprovalNode());
+                selfReviewNode, new ApprovalNode(), null, "memory");
     }
 
     @Bean
@@ -51,7 +60,9 @@ public class CodeWorkflowConfig {
             RefineNode refineNode,
             CodeNode codeNode,
             SelfReviewNode selfReviewNode,
-            ApprovalNode approvalNode) throws Exception {
+            ApprovalNode approvalNode,
+            DataSource dataSource,
+            @Value("${app.session.store:jdbc}") String sessionStore) throws Exception {
 
         StateGraph graph = new StateGraph(SdlcWorkflowConfig.keyStrategies());
         SdlcWorkflowConfig.addFrontHalf(graph, scoreNode, designNode, refineNode);
@@ -79,7 +90,23 @@ public class CodeWorkflowConfig {
                 )
         );
 
-        SaverConfig saver = SaverConfig.builder().register(MemorySaver.builder().build()).build();
+        SaverConfig saver = SaverConfig.builder()
+                .register(checkpointSaver(dataSource, sessionStore))
+                .build();
         return graph.compile(CompileConfig.builder().saverConfig(saver).build());
+    }
+
+    /**
+     * 检查点保存器：jdbc 会话存储时用 H2Saver 持久化，否则用内存实现。
+     * 检查点表由 H2Saver 自己建（CREATE_IF_NOT_EXISTS），不需要写进 schema.sql。
+     */
+    private static BaseCheckpointSaver checkpointSaver(DataSource dataSource, String sessionStore) {
+        if ("memory".equalsIgnoreCase(sessionStore) || dataSource == null) {
+            return MemorySaver.builder().build();
+        }
+        return H2Saver.builder()
+                .dataSource(dataSource)
+                .createOption(CreateOption.CREATE_IF_NOT_EXISTS)
+                .build();
     }
 }

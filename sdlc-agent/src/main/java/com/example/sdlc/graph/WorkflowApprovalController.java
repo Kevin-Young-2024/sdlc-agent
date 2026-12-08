@@ -13,7 +13,9 @@ import com.example.sdlc.requirement.RequirementAnalysisService;
 import com.example.sdlc.requirement.RequirementSpec;
 import com.example.sdlc.workspace.ChangeSet;
 import com.example.sdlc.workspace.ManagedWorkspace;
+import com.example.sdlc.workspace.WorkspaceException;
 import com.example.sdlc.workspace.WorkspaceRegistry;
+import com.example.sdlc.workspace.WriteProperties;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.*;
@@ -22,7 +24,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 图内审批断点的 REST 入口。
@@ -47,26 +48,25 @@ public class WorkflowApprovalController {
     private final RequestIdentity identity;
     private final ApprovalOwnership ownership;
     private final SessionOwnership sessionOwnership;
-
-    /**
-     * 中断索引。Graph 的 invoke 会把 InterruptionMetadata 作为输出返回，但不会在
-     * getPendingInterruption 里留下可跨请求查询的标记，因此这里显式登记。
-     * MemorySaver 本身也是进程内的，二者生命周期一致。
-     */
-    private final Map<String, Pending> pending = new ConcurrentHashMap<>();
+    private final ApprovalThreadRepository pendingRepository;
+    private final WriteProperties props;
 
     public WorkflowApprovalController(@Qualifier("requirementToCodeGraph") CompiledGraph graph,
                                       WorkspaceRegistry registry,
                                       RequirementAnalysisService analysisService,
                                       RequestIdentity identity,
                                       ApprovalOwnership ownership,
-                                      SessionOwnership sessionOwnership) {
+                                      SessionOwnership sessionOwnership,
+                                      ApprovalThreadRepository pendingRepository,
+                                      WriteProperties props) {
         this.graph = graph;
         this.registry = registry;
         this.analysisService = analysisService;
         this.identity = identity;
         this.ownership = ownership;
         this.sessionOwnership = sessionOwnership;
+        this.pendingRepository = pendingRepository;
+        this.props = props;
     }
 
     /** 启动一次带审批断点的新流程 */
@@ -97,7 +97,8 @@ public class WorkflowApprovalController {
 
         boolean waiting = output instanceof InterruptionMetadata;
         if (waiting) {
-            pending.put(threadId, new Pending(workspaceId, changes));
+            // 索引与检查点一起落库：重启后 status/decide 仍能找到这个断点
+            pendingRepository.save(threadId, owner, workspaceId, changes);
         } else {
             // 未挂起说明流程已同步跑完，不会再有 status/decide；释放归属，
             // 避免 fail-closed 下把已完成线程的查询误判成越权
@@ -122,7 +123,7 @@ public class WorkflowApprovalController {
         ownership.requireOwner(threadId,
                 IdentityHeaders.of(userId, timestamp, signature).resolve(identity));
         RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
-        Pending waiting = pending.get(threadId);
+        ApprovalThreadRepository.PendingApproval waiting = pendingRepository.find(threadId).orElse(null);
         Map<String, Object> out = new HashMap<>();
         out.put("threadId", threadId);
         out.put("exists", graph.stateOf(config).isPresent() || waiting != null);
@@ -148,7 +149,7 @@ public class WorkflowApprovalController {
         ownership.requireOwner(threadId,
                 IdentityHeaders.of(userId, timestamp, signature).resolve(identity));
         RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
-        Pending waiting = pending.get(threadId);
+        ApprovalThreadRepository.PendingApproval waiting = pendingRepository.find(threadId).orElse(null);
         if (waiting == null) {
             throw new IllegalStateException("线程 " + threadId + " 没有待处理的审批断点");
         }
@@ -165,7 +166,7 @@ public class WorkflowApprovalController {
         RunnableConfig updated = graph.updateState(config, update);
         OverAllState state = graph.invoke(Map.of(), updated.withResume())
                 .orElseThrow(() -> new IllegalStateException("恢复后流程无输出"));
-        pending.remove(threadId);
+        pendingRepository.delete(threadId);
 
         Map<String, Object> out = new HashMap<>();
         out.put("threadId", threadId);
@@ -185,12 +186,30 @@ public class WorkflowApprovalController {
         if (id.isBlank()) {
             throw new IllegalStateException("审批通过但状态中缺少 workspaceId");
         }
-        ManagedWorkspace ws = registry.get(id);
+        ManagedWorkspace ws = registryFor(id);
         if (ws.state() == ManagedWorkspace.State.PENDING) {
             return ws.approve().token();
         }
         ws.freeze();
         return ws.approve().token();
+    }
+
+    /**
+     * 取沙箱；进程重启后注册表是空的，按 id 重新挂载磁盘上的 worktree。
+     *
+     * 这一步是"断点能真正恢复"的最后一块：图状态和挂起索引都已落库，
+     * 但沙箱是进程内对象，不重新挂载就会报"沙箱不存在"。
+     */
+    private ManagedWorkspace registryFor(String workspaceId) {
+        if (registry.existsOnDisk(workspaceId)) {
+            try {
+                return registry.reattach(workspaceId, props.getGit().getBaseBranch());
+            } catch (RuntimeException e) {
+                // 目录在但挂不回来（例如被手工删了 .git 文件）：退回原逻辑给出明确报错
+                throw new WorkspaceException("沙箱 " + workspaceId + " 重新挂载失败: " + e.getMessage(), true);
+            }
+        }
+        return registry.get(workspaceId);
     }
 
     private Map<String, Object> summary(OverAllState state) {
@@ -238,8 +257,6 @@ public class WorkflowApprovalController {
         }
         return List.of();
     }
-
-    private record Pending(String workspaceId, Map<String, Object> changes) {}
 
     public record StartRequest(String sessionId, Map<String, Object> spec, String threadId) {}
 

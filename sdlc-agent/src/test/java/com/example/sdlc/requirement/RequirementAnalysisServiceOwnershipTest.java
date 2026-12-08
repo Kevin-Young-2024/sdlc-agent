@@ -43,7 +43,8 @@ class RequirementAnalysisServiceOwnershipTest {
         when(history.render(anyString())).thenReturn("");
 
         SessionProperties sessionProps = new SessionProperties();
-        InterviewSessionStore store = new InterviewSessionStore(ownership, sessionProps);
+        InterviewSessionStore store = new InterviewSessionStore(
+                ownership, new InMemoryInterviewSessionRepository(), sessionProps);
         service = new RequirementAnalysisService(
                 builder, mock(RepositoryReadTools.class), mock(RequirementArchiveService.class),
                 history, ownership, store);

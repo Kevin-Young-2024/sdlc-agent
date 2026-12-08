@@ -61,7 +61,13 @@ public class WorkspaceRegistry {
         return workspaces.size();
     }
 
-    /** 启动清理：worktree 目录已存在但注册表是空的，说明上次进程异常退出 */
+    /**
+     * 启动清理孤儿沙箱。
+     *
+     * 注意：不能无差别删除——目录可能属于一个即将被恢复的审批断点。
+     * 这里只清"创建超过 7 天"的目录，给恢复留足窗口；
+     * 真正用完的沙箱由用户显式丢弃（DELETE /api/agent/workspaces/{id}）。
+     */
     @PostConstruct
     void cleanupOrphans() {
         Path root = Paths.get(props.getWorkspaceDir()).toAbsolutePath().normalize();
@@ -69,8 +75,10 @@ public class WorkspaceRegistry {
             return;
         }
         try (Stream<Path> dirs = Files.list(root)) {
+            java.time.Instant cutoff = java.time.Instant.now().minus(java.time.Duration.ofDays(7));
             dirs.filter(Files::isDirectory)
                     .filter(p -> p.getFileName().toString().startsWith("ws-"))
+                    .filter(p -> isOlderThan(p, cutoff))
                     .forEach(p -> {
                         GitCommand.Result r = GitCommand.run(
                                 mainRepo, "worktree", "remove", "--force", p.toString());
@@ -86,15 +94,48 @@ public class WorkspaceRegistry {
         }
     }
 
+    private boolean isOlderThan(Path dir, java.time.Instant cutoff) {
+        try {
+            return Files.getLastModifiedTime(dir).toInstant().isBefore(cutoff);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /**
+     * 重新挂载已存在的沙箱。审批断点可以持久化，但沙箱是进程内对象，
+     * 重启后必须按 id 把它重新接回注册表，否则断点恢复时会报"沙箱不存在"。
+     *
+     * @param id      workspaceId，同时是分支名后缀与目录名
+     * @param baseRef base 引用名，用于漂移检测
+     */
+    public ManagedWorkspace reattach(String id, String baseRef) {
+        ManagedWorkspace existing = workspaces.get(id);
+        if (existing != null) {
+            return existing;
+        }
+        String branch = props.getGit().getBranchPrefix() + id;
+        WorkspaceSandbox sandbox = WorkspaceSandbox.reattach(mainRepo, props, id, branch, baseRef);
+        ManagedWorkspace ws = new ManagedWorkspace(sandbox, props);
+        workspaces.put(id, ws);
+        return ws;
+    }
+
+    /** 目录是否还在（重新挂载前的预检） */
+    public boolean existsOnDisk(String id) {
+        return Files.isDirectory(Paths.get(props.getWorkspaceDir()).toAbsolutePath().normalize().resolve(id));
+    }
+
+    /**
+     * 关闭时不销毁沙箱。
+     *
+     * 早期实现会在停机时 destroy 所有 worktree——那会让"重启后恢复审批断点"
+     * 永远失败：检查点还在，沙箱里的变更集却已被删。
+     * 现在由 {@link #cleanupOrphans()} 在启动时统一回收确实没人用的孤儿目录。
+     */
     @PreDestroy
     void shutdown() {
-        workspaces.keySet().forEach(id -> {
-            try {
-                workspaces.get(id).destroy();
-            } catch (RuntimeException e) {
-                log.warn("关闭时清理沙箱 {} 失败: {}", id, e.getMessage());
-            }
-        });
+        log.info("应用停止，保留 {} 个沙箱工作区以便重启后恢复", workspaces.size());
         workspaces.clear();
     }
 }

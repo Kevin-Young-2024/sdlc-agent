@@ -61,7 +61,9 @@ if [ "${1:-}" = "--check" ]; then
       echo "P4 就绪             = 是（还需 AGENT_WRITE/PUSH/PR_ENABLED=true）"
       ;;
   esac
-  echo "--- 会话 TTL ---"
+  echo "--- 会话存储与 TTL ---"
+  echo "SESSION_STORE            = ${SESSION_STORE:-jdbc (默认，重启不丢)}"
+  echo "DB_FILE                  = ${DB_FILE:-./data/sdlc (默认)}"
   echo "SESSION_INTERVIEWING_TTL = ${SESSION_INTERVIEWING_TTL:-2h (默认)}"
   echo "SESSION_PASSED_TTL       = ${SESSION_PASSED_TTL:-24h (默认)}"
   echo "SESSION_ESCALATED_TTL    = ${SESSION_ESCALATED_TTL:-12h (默认)}"
