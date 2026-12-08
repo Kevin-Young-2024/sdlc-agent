@@ -50,8 +50,10 @@ class ApprovalOwnershipTest {
     }
 
     @Test
-    void 未绑定线程交给调用方原有逻辑处理() {
-        ownership.requireOwner("unknown", "bob");
+    void 未绑定线程一律拒绝_与SessionOwnership一致() {
+        assertThatThrownBy(() -> ownership.requireOwner("unknown", "bob"))
+                .isInstanceOf(ForbiddenException.class)
+                .hasMessageContaining("无权访问");
     }
 
     @Test

@@ -8,9 +8,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.stereotype.Service;
 
-import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 需求分析核心服务：访谈式追问 → 结构化 Spec → 七维打分 → 需求门。
@@ -77,18 +75,20 @@ public class RequirementAnalysisService {
     private final RequirementArchiveService archiveService;
     private final HistoryReferenceProvider historyReference;
     private final SessionOwnership sessionOwnership;
-    private final Map<String, InterviewSession> sessions = new ConcurrentHashMap<>();
+    private final InterviewSessionStore sessionStore;
 
     public RequirementAnalysisService(ChatClient.Builder chatClientBuilder,
                                       RepositoryReadTools readTools,
                                       RequirementArchiveService archiveService,
                                       HistoryReferenceProvider historyReference,
-                                      SessionOwnership sessionOwnership) {
+                                      SessionOwnership sessionOwnership,
+                                      InterviewSessionStore sessionStore) {
         this.chatClient = chatClientBuilder.build();
         this.readTools = readTools;
         this.archiveService = archiveService;
         this.historyReference = historyReference;
         this.sessionOwnership = sessionOwnership;
+        this.sessionStore = sessionStore;
     }
 
     /**
@@ -99,10 +99,8 @@ public class RequirementAnalysisService {
      */
     public InterviewResult start(String rawRequirement, String owner) {
         String sessionId = UUID.randomUUID().toString();
-        sessionOwnership.bind(sessionId, owner);
-
-        InterviewSession session = new InterviewSession(sessionId);
-        sessions.put(sessionId, session);
+        // 创建即绑定归属：绑定失败时不会产生任何会话记录
+        InterviewSession session = sessionStore.create(sessionId, owner);
 
         // 自审步骤 8：只在开始访谈时检索一次历史参考，拼接进 user prompt。
         // 参考段落由 HistoryReferenceProvider 做条数/长度截断并明确标注"仅供参考"。
@@ -195,7 +193,7 @@ public class RequirementAnalysisService {
      */
     public InterviewSession getSession(String sessionId, String owner) {
         sessionOwnership.requireOwner(sessionId, owner);
-        InterviewSession session = sessions.get(sessionId);
+        InterviewSession session = sessionStore.get(sessionId);
         if (session == null) {
             throw new IllegalArgumentException("会话不存在: " + sessionId);
         }

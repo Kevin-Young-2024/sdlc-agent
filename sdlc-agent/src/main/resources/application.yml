@@ -79,6 +79,15 @@ app:
       # 生产环境打开 require-identity，并确保网关覆盖客户端传入的同名头；
       # 否则客户端可伪造身份，归属校验只能防「猜到 threadId」。
       auth:
+        # 身份校验有两种模式：
+        # 1) 签名模式（默认）：要求 X-User-Id + X-User-Timestamp + X-User-Signature，
+        #    网关用 IDENTITY_SIGNING_SECRET 做 HMAC-SHA256 签名。客户端自报身份无效。
+        # 2) 裸请求头模式（signature-required=false）：只读 X-User-Id，不验签。
+        #    仅限本机开发；此模式只能防猜 ID，不能防伪造身份。
+        signature-required: ${AGENT_REQUIRE_SIGNATURE:true}
+        signing-secret-env: ${AGENT_SIGNING_SECRET_ENV:IDENTITY_SIGNING_SECRET}
+        signature-tolerance: ${AGENT_SIGNATURE_TOLERANCE:5m}
+        # 仅裸请求头模式生效：缺失身份头时落为匿名，或强制要求
         require-identity: ${AGENT_REQUIRE_IDENTITY:false}
         anonymous-user: ${AGENT_ANONYMOUS_USER:anonymous}
       git:
@@ -97,6 +106,18 @@ app:
         github-repo: ${GITHUB_REPO:}
         pr-base-branch: ${GITHUB_PR_BASE:main}
         token-env: GITHUB_TOKEN
+
+  # 访谈会话 TTL：会话与归属映射都在内存里，按状态分档淘汰，避免无界增长。
+  # 定时清理间隔由 Spring 直接读取下面两个毫秒值（@Scheduled 不支持 Duration 字符串）。
+  session:
+    eviction-enabled: ${SESSION_EVICTION_ENABLED:true}
+    cleanup-interval: ${SESSION_CLEANUP_INTERVAL:5m}
+    cleanup-interval-ms: ${SESSION_CLEANUP_INTERVAL_MS:300000}
+    cleanup-initial-delay-ms: ${SESSION_CLEANUP_INITIAL_DELAY_MS:60000}
+    interviewing-ttl: ${SESSION_INTERVIEWING_TTL:2h}
+    passed-ttl: ${SESSION_PASSED_TTL:24h}
+    escalated-ttl: ${SESSION_ESCALATED_TTL:12h}
+    batch-size: ${SESSION_EVICTION_BATCH:500}
 
   # 自审阶段的编译校验：命令来自管理员配置，模型无法指定，也没走 shell
   code-review:

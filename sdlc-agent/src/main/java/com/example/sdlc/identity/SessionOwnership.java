@@ -51,8 +51,8 @@ public class SessionOwnership {
         }
     }
 
-    /** 仅供测试：清空进程内绑定 */
-    void clear() {
+    /** 仅供测试：清空进程内绑定。会话仓库 clear 也用它，因此是 public */
+    public void clear() {
         owners.clear();
     }
 }

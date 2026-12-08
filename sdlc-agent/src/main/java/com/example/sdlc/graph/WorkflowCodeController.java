@@ -3,6 +3,8 @@ package com.example.sdlc.graph;
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
+import com.example.sdlc.identity.IdentityHeaders;
+import com.example.sdlc.identity.IdentitySignatureVerifier;
 import com.example.sdlc.identity.RequestIdentity;
 import com.example.sdlc.identity.SessionOwnership;
 import com.example.sdlc.requirement.InterviewSession;
@@ -43,9 +45,11 @@ public class WorkflowCodeController {
     /** 从已通过需求门的访谈会话触发：需求 → 设计 → 编码 → 自审 */
     @PostMapping("/implement/{sessionId}")
     public Object implement(@PathVariable String sessionId,
-                            @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId)
+                            @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId,
+                            @RequestHeader(value = IdentitySignatureVerifier.TIMESTAMP_HEADER, required = false) String timestamp,
+                            @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature)
             throws Exception {
-        String owner = identity.resolve(userId);
+        String owner = IdentityHeaders.of(userId, timestamp, signature).resolve(identity);
         sessionOwnership.requireOwner(sessionId, owner);
         InterviewSession session = analysisService.getSession(sessionId, owner);
         if (session.status() != InterviewSession.Status.PASSED) {

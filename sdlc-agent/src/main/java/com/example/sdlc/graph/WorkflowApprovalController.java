@@ -4,6 +4,8 @@ import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
+import com.example.sdlc.identity.IdentityHeaders;
+import com.example.sdlc.identity.IdentitySignatureVerifier;
 import com.example.sdlc.identity.RequestIdentity;
 import com.example.sdlc.identity.SessionOwnership;
 import com.example.sdlc.requirement.InterviewSession;
@@ -70,9 +72,11 @@ public class WorkflowApprovalController {
     /** 启动一次带审批断点的新流程 */
     @PostMapping("/start")
     public Map<String, Object> start(@RequestBody StartRequest req,
-                                     @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId)
+                                     @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId,
+                                     @RequestHeader(value = IdentitySignatureVerifier.TIMESTAMP_HEADER, required = false) String timestamp,
+                                     @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature)
             throws Exception {
-        String owner = identity.resolve(userId);
+        String owner = IdentityHeaders.of(userId, timestamp, signature).resolve(identity);
         RequirementSpec spec = resolveSpec(req, owner);
         String threadId = (req.threadId() == null || req.threadId().isBlank())
                 ? "approval-" + UUID.randomUUID() : req.threadId();
@@ -94,6 +98,10 @@ public class WorkflowApprovalController {
         boolean waiting = output instanceof InterruptionMetadata;
         if (waiting) {
             pending.put(threadId, new Pending(workspaceId, changes));
+        } else {
+            // 未挂起说明流程已同步跑完，不会再有 status/decide；释放归属，
+            // 避免 fail-closed 下把已完成线程的查询误判成越权
+            ownership.release(threadId);
         }
 
         Map<String, Object> out = new HashMap<>();
@@ -108,8 +116,11 @@ public class WorkflowApprovalController {
     /** 查询挂起中的审批；不返回图状态里的敏感信息 */
     @GetMapping("/{threadId}")
     public Map<String, Object> status(@PathVariable String threadId,
-                                      @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId) {
-        ownership.requireOwner(threadId, identity.resolve(userId));
+                                      @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId,
+                                     @RequestHeader(value = IdentitySignatureVerifier.TIMESTAMP_HEADER, required = false) String timestamp,
+                                     @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature) {
+        ownership.requireOwner(threadId,
+                IdentityHeaders.of(userId, timestamp, signature).resolve(identity));
         RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
         Pending waiting = pending.get(threadId);
         Map<String, Object> out = new HashMap<>();
@@ -129,10 +140,13 @@ public class WorkflowApprovalController {
     @PostMapping("/{threadId}/decide")
     public Map<String, Object> decide(@PathVariable String threadId,
                                       @RequestBody DecideRequest req,
-                                      @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId)
+                                      @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId,
+                                     @RequestHeader(value = IdentitySignatureVerifier.TIMESTAMP_HEADER, required = false) String timestamp,
+                                     @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature)
             throws Exception {
         // 归属校验必须在读取 pending 之前，否则越权者能借错误信息探测他人线程是否存在
-        ownership.requireOwner(threadId, identity.resolve(userId));
+        ownership.requireOwner(threadId,
+                IdentityHeaders.of(userId, timestamp, signature).resolve(identity));
         RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
         Pending waiting = pending.get(threadId);
         if (waiting == null) {

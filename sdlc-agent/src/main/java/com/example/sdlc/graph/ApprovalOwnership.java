@@ -33,14 +33,21 @@ public class ApprovalOwnership {
         }
     }
 
-    /** 查询/决策前校验归属；未绑定的线程交给调用方按原有逻辑处理 */
+    /**
+     * 查询/决策前校验归属。与 SessionOwnership 一致采用 fail-closed：
+     * 未绑定的线程一律拒绝，避免漏绑时静默变成公开可恢复。
+     */
     public void requireOwner(String threadId, String owner) {
-        String actual = owners.get(threadId);
-        if (actual == null) {
-            return;
-        }
-        if (!actual.equals(owner)) {
+        String actual = threadId == null ? null : owners.get(threadId);
+        if (actual == null || !actual.equals(owner)) {
             throw new ForbiddenException("无权访问审批线程 " + threadId);
+        }
+    }
+
+    /** 流程结束（未挂起或已完成决策）后释放，避免映射无界增长 */
+    public void release(String threadId) {
+        if (threadId != null) {
+            owners.remove(threadId);
         }
     }
 

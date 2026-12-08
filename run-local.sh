@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 本地验证启动脚本（Git Bash）。
-# 解决三件事：Maven 默认 JDK 8、Windows 用户级环境变量需重开终端才生效、
-# Agent 写工具默认关闭需要按需显式打开。
+# 解决四件事：Maven 默认 JDK 8、Windows 用户级环境变量需重开终端才生效、
+# Agent 写工具默认关闭需要按需显式打开、身份签名默认开启但本地没有网关注入。
 set -euo pipefail
 
 cd "$(dirname "$0")/sdlc-agent"
@@ -17,6 +17,10 @@ if [ -f ./.env.local ]; then
   set +a
 fi
 
+# 身份签名默认开启（安全默认值），但本地直连没有网关来签名。
+# 本地默认退回裸请求头模式；要验证签名链路时显式设 AGENT_REQUIRE_SIGNATURE=true。
+export AGENT_REQUIRE_SIGNATURE="${AGENT_REQUIRE_SIGNATURE:-false}"
+
 if [ "${1:-}" = "--check" ]; then
   echo "JAVA_HOME           = $JAVA_HOME"
   echo "OPENAI_BASE_URL     = ${OPENAI_BASE_URL:-(未设置)}"
@@ -27,6 +31,19 @@ if [ "${1:-}" = "--check" ]; then
     echo "OPENAI_API_KEY      = (未设置)"
   fi
   echo "AGENT_WRITE_ENABLED = ${AGENT_WRITE_ENABLED:-false (application.yml 默认)}"
+  echo "--- 身份校验 ---"
+  echo "AGENT_REQUIRE_SIGNATURE = $AGENT_REQUIRE_SIGNATURE"
+  if [ "$AGENT_REQUIRE_SIGNATURE" = "true" ]; then
+    if [ -n "${IDENTITY_SIGNING_SECRET:-}" ]; then
+      echo "IDENTITY_SIGNING_SECRET = 已设置（长度 ${#IDENTITY_SIGNING_SECRET}）"
+      echo "身份模式                = 签名校验（需网关签名，未签名请求一律 403）"
+    else
+      echo "IDENTITY_SIGNING_SECRET = (未设置)"
+      echo "身份模式                = 签名校验，但缺密钥 → 所有请求都会被拒绝"
+    fi
+  else
+    echo "身份模式                = 裸请求头（仅本机开发，不能防伪造身份）"
+  fi
   echo "--- P4: GitHub 交付 ---"
   echo "GITHUB_REPO         = ${GITHUB_REPO:-(未设置)}"
   echo "GITHUB_OWNER        = ${GITHUB_OWNER:-(留空，从 token 自动解析)}"
@@ -44,10 +61,17 @@ if [ "${1:-}" = "--check" ]; then
       echo "P4 就绪             = 是（还需 AGENT_WRITE/PUSH/PR_ENABLED=true）"
       ;;
   esac
+  echo "--- 会话 TTL ---"
+  echo "SESSION_INTERVIEWING_TTL = ${SESSION_INTERVIEWING_TTL:-2h (默认)}"
+  echo "SESSION_PASSED_TTL       = ${SESSION_PASSED_TTL:-24h (默认)}"
+  echo "SESSION_ESCALATED_TTL    = ${SESSION_ESCALATED_TTL:-12h (默认)}"
+  echo "SESSION_CLEANUP_INTERVAL = ${SESSION_CLEANUP_INTERVAL:-5m (默认)}"
   exit 0
 fi
 
 # 需要验证写工具/P4 时：
 #   AGENT_WRITE_ENABLED=true bash run-local.sh
 #   AGENT_WRITE_ENABLED=true AGENT_PUSH_ENABLED=true AGENT_PR_ENABLED=true bash run-local.sh
+# 需要验证签名链路时：
+#   AGENT_REQUIRE_SIGNATURE=true IDENTITY_SIGNING_SECRET=xxx bash run-local.sh
 exec mvn spring-boot:run

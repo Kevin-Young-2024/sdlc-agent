@@ -569,3 +569,63 @@ app.agent.write.auth:
 新增 `release(sessionId)`，供会话结束/归档时清理进程内映射；目前尚无自动淘汰，映射与会话同生命周期（都随重启清空）。
 
 **测试**：新增 `RequirementAnalysisServiceOwnershipTest`（6 个用例，含"绕过 Controller 直接读会话仍被拒""他人推进在进模型前被拦""空身份不产生会话"）；`SessionOwnershipTest` 增加 fail-closed / 重复绑定 / release 场景（7 个）；`RequirementControllerOwnershipTest` 改为验证身份透传到 Service。全套 **182 个用例通过**（177 执行 + 5 集成跳过）。
+
+---
+
+## 23. P9：网关身份签名 + 会话 TTL 淘汰（2026-12-08）
+
+### 23.1 身份签名（防伪造，不只是防猜 ID）
+
+P8 之后归属校验已经闭环，但身份仍来自客户端自报的 `X-User-Id`——猜到别人的 ID 就能冒充。现在改成网关签名：
+
+```
+X-User-Id:        alice
+X-User-Timestamp: 1765000000                       (Unix 秒)
+X-User-Signature: hex(HMAC-SHA256(secret, userId + "\n" + timestamp))
+```
+
+| 防线 | 做法 |
+| --- | --- |
+| 防篡改 | 签名覆盖 userId 与 timestamp，改任一字段即失效 |
+| 防重放 | 时间戳超出 `signature-tolerance`（默认 5 分钟）直接拒绝 |
+| 防时序攻击 | `MessageDigest.isEqual` 常量时间比较，不泄漏有效前缀长度 |
+| 防配置疏漏 | **缺密钥 fail-closed**：签名模式下密钥缺失时全部拒绝，不降级放行 |
+
+`signature-required` **默认 true**。本地直连没有网关签名，`run-local.sh` 会显式设成 false；要验证签名链路就 `AGENT_REQUIRE_SIGNATURE=true IDENTITY_SIGNING_SECRET=xxx bash run-local.sh`。裸请求头模式会打一条 WARN，说明它只能防猜 ID。
+
+**踩到的一个真实陷阱**：我原本想把三个请求头封装成一个 `IdentityHeaders` record 参数，减少每个端点的重复声明。写完 HTTP 测试发现全部返回"缺少身份请求头"——Spring 并不把 record 组件上的 `@RequestHeader` 当作请求参数，而是把整个对象当请求体，**静默绑成 null**。`@RequestHeader` 的 `@Target` 也只允许方法参数，放字段上直接编译失败。这个陷阱危险的地方在于它不会报错，只会让校验以"缺头"的形式误判——如果当初写成"缺头就放行"，签名校验就整体失效了。最终保留逐参数声明，用 `IdentityHeaders.of(...).resolve(identity)` 收敛成一行。
+
+### 23.2 会话 TTL 淘汰
+
+会话与归属映射都在内存里，原先无界增长。新增 `InterviewSessionStore` 统一管理：
+
+| 状态 | 默认 TTL | 理由 |
+| --- | --- | --- |
+| `INTERVIEWING` / `REFINING` | 2h | 还在用的会话，超时短一些 |
+| `PASSED` | 24h | 后续还要被设计/编码阶段消费 |
+| `ESCALATED` | 12h | 不再推进，但可能有人来看结论 |
+
+- **访问即续期**：`get()` 命中后刷新 `lastAccessAt`，活跃会话不会被误淘汰。
+- **绑定同生共死**：淘汰时同步 `ownership.release()`，避免"归属残留 → 访问已删会话被判越权"。
+- **批量上限**：单轮最多 `batch-size`（默认 500），剩余留到下一轮，避免长停顿。
+- **定时任务**：`SessionEvictionTask` + `@Scheduled`，异常只记日志不取消后续调度。
+
+**一个必须修的细节**：`InterviewSession.touch()` 原先内部调 `Instant.now()`，而 TTL 判定用注入的 `Clock`。两个时钟不一致时，测试里"每 90 分钟访问一次"会被判成过期——这不只是测试问题，任何自定义时钟的部署都会误杀活跃会话。已改为 `touch(Instant)` 由仓库传入同一个时钟。
+
+### 23.3 顺带收紧
+
+`ApprovalOwnership.requireOwner` 与 `SessionOwnership` 对齐改为 fail-closed（未绑定即 403）。同时给 `start` 补了终态释放：未挂起（同步跑完）的线程立即 `release`，否则 fail-closed 下会留下一个永远访问不了的"已绑定"线程。
+
+### 23.4 验证
+
+- 签名拒绝路径（真实 HTTP）：自报身份无签名 → 403「缺少签名时间戳」；伪造签名 → 403「签名无效」；过期时间戳 → 403「已过期或时间超前」。
+- 签名通过路径：正确签名 → 200，会话正常创建。
+- **跨用户隔离**：bob 持有**合法签名**查询 alice 的会话 → 403「无权访问会话」。
+- TTL 淘汰：以 `SESSION_INTERVIEWING_TTL=1s` + 5 秒间隔启动，日志确认 `会话 TTL 淘汰 1 个，剩余 0` 连续执行。
+- 测试：新增 30 个用例（签名校验 13、签名 HTTP 层 4、会话仓库 13），全套 **213 个通过**（208 执行 + 5 集成跳过）。
+
+### 23.5 仍未覆盖
+
+- 签名密钥轮换（`kid` 多密钥）未做，改密钥需重启；
+- 网关与服务时钟不同步会导致 5 分钟窗口内的合法请求被拒，需 NTP；
+- 会话仍在内存，重启后会话、归属、未决审批一起丢（TTL 不改变这一点）。

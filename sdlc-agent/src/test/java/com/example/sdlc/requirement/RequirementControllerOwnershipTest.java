@@ -3,6 +3,7 @@ package com.example.sdlc.requirement;
 import com.example.sdlc.GlobalExceptionHandler;
 import com.example.sdlc.identity.SessionOwnership;
 import com.example.sdlc.identity.IdentityProperties;
+import com.example.sdlc.identity.IdentitySignatureVerifier;
 import com.example.sdlc.identity.RequestIdentity;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -32,7 +33,9 @@ class RequirementControllerOwnershipTest {
     void setUp() {
         service = mock(RequirementAnalysisService.class);
         ownership = new SessionOwnership();
-        RequestIdentity identity = new RequestIdentity(new IdentityProperties());
+        IdentityProperties props = new IdentityProperties();
+        props.setSignatureRequired(false);
+        RequestIdentity identity = new RequestIdentity(props, new IdentitySignatureVerifier(props));
         mvc = MockMvcBuilders
                 .standaloneSetup(new RequirementController(service, identity, ownership))
                 .setControllerAdvice(new GlobalExceptionHandler())

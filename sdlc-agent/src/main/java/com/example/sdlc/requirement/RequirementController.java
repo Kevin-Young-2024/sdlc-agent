@@ -1,5 +1,7 @@
 package com.example.sdlc.requirement;
 
+import com.example.sdlc.identity.IdentityHeaders;
+import com.example.sdlc.identity.IdentitySignatureVerifier;
 import com.example.sdlc.identity.RequestIdentity;
 import com.example.sdlc.identity.SessionOwnership;
 import org.springframework.web.bind.annotation.*;
@@ -33,12 +35,15 @@ public class RequirementController {
     @PostMapping("/intake")
     public RequirementAnalysisService.InterviewResult intake(
             @RequestBody Map<String, String> body,
-            @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId) {
+            @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId,
+            @RequestHeader(value = IdentitySignatureVerifier.TIMESTAMP_HEADER, required = false) String timestamp,
+            @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature) {
+        String owner = IdentityHeaders.of(userId, timestamp, signature).resolve(identity);
         String requirement = body.get("requirement");
         if (requirement == null || requirement.isBlank()) {
             throw new IllegalArgumentException("requirement 不能为空");
         }
-        return service.start(requirement, identity.resolve(userId));
+        return service.start(requirement, owner);
     }
 
     /** 回答追问 */
@@ -46,8 +51,10 @@ public class RequirementController {
     public RequirementAnalysisService.InterviewResult answer(
             @PathVariable String sessionId,
             @RequestBody Map<String, String> body,
-            @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId) {
-        String owner = identity.resolve(userId);
+            @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId,
+            @RequestHeader(value = IdentitySignatureVerifier.TIMESTAMP_HEADER, required = false) String timestamp,
+            @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature) {
+        String owner = IdentityHeaders.of(userId, timestamp, signature).resolve(identity);
         sessionOwnership.requireOwner(sessionId, owner);
         String answer = body.get("answer");
         if (answer == null || answer.isBlank()) {
@@ -60,8 +67,10 @@ public class RequirementController {
     @GetMapping("/{sessionId}")
     public Map<String, Object> snapshot(
             @PathVariable String sessionId,
-            @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId) {
-        String owner = identity.resolve(userId);
+            @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId,
+            @RequestHeader(value = IdentitySignatureVerifier.TIMESTAMP_HEADER, required = false) String timestamp,
+            @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature) {
+        String owner = IdentityHeaders.of(userId, timestamp, signature).resolve(identity);
         sessionOwnership.requireOwner(sessionId, owner);
         InterviewSession session = service.getSession(sessionId, owner);
         // InterviewSession 的 accessor 是 id() 形式，Jackson 不会序列化成属性，显式组装

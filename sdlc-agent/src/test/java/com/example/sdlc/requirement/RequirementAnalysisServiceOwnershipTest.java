@@ -42,9 +42,11 @@ class RequirementAnalysisServiceOwnershipTest {
         HistoryReferenceProvider history = mock(HistoryReferenceProvider.class);
         when(history.render(anyString())).thenReturn("");
 
+        SessionProperties sessionProps = new SessionProperties();
+        InterviewSessionStore store = new InterviewSessionStore(ownership, sessionProps);
         service = new RequirementAnalysisService(
                 builder, mock(RepositoryReadTools.class), mock(RequirementArchiveService.class),
-                history, ownership);
+                history, ownership, store);
     }
 
     @Test
