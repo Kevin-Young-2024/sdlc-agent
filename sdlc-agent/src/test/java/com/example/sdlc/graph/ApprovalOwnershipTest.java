@@ -1,0 +1,62 @@
+package com.example.sdlc.graph;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class ApprovalOwnershipTest {
+
+    private ApprovalOwnership ownership;
+
+    @BeforeEach
+    void setUp() {
+        ownership = new ApprovalOwnership();
+    }
+
+    @Test
+    void 归属人本人可以通过校验() {
+        ownership.bind("t-1", "alice");
+        ownership.requireOwner("t-1", "alice");
+    }
+
+    @Test
+    void 他人访问被拒绝且报错不含线程归属人() {
+        ownership.bind("t-1", "alice");
+        assertThatThrownBy(() -> ownership.requireOwner("t-1", "bob"))
+                .isInstanceOf(ForbiddenException.class)
+                .hasMessageContaining("无权访问")
+                .hasMessageNotContaining("alice");
+    }
+
+    @Test
+    void 同一threadId即使同一归属人也不可复用() {
+        ownership.bind("t-1", "alice");
+        assertThatThrownBy(() -> ownership.bind("t-1", "alice"))
+                .isInstanceOf(ForbiddenException.class)
+                .hasMessageContaining("不能复用");
+    }
+
+    @Test
+    void 他人抢占threadId被拒绝() {
+        ownership.bind("t-1", "alice");
+        assertThatThrownBy(() -> ownership.bind("t-1", "bob"))
+                .isInstanceOf(ForbiddenException.class);
+        // 原绑定未被覆盖
+        ownership.requireOwner("t-1", "alice");
+    }
+
+    @Test
+    void 未绑定线程交给调用方原有逻辑处理() {
+        ownership.requireOwner("unknown", "bob");
+    }
+
+    @Test
+    void 空threadId或空归属人被拒绝() {
+        assertThatThrownBy(() -> ownership.bind("", "alice"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> ownership.bind("t-1", ""))
+                .isInstanceOf(ForbiddenException.class);
+    }
+}

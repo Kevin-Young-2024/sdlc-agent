@@ -27,8 +27,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * status → 查询挂起状态与待审批变更集
  * decide → 把决策写进检查点，withResume 继续跑；批准后复用既有 freeze/approve 发放 token
  *
- * threadId 是恢复凭证。本项目没有用户认证，因此只做存在性校验，不校验归属；
- * 多用户场景必须补上身份绑定，否则可越权恢复他人会话。
+ * threadId 是恢复凭证，必须与请求头 X-User-Id 归属绑定：
+ * start 时登记归属，status / decide 先校验归属再访问图状态，越权一律 403 且不泄漏变更集。
+ * 身份头缺失时默认落为 anonymous（单用户兼容）；生产环境应打开
+ * app.agent.write.auth.require-identity，并让可信网关覆盖客户端传入的同名头。
  */
 @RestController
 @RequestMapping("/api/workflow/approvals")
@@ -38,6 +40,8 @@ public class WorkflowApprovalController {
     private final CompiledGraph graph;
     private final WorkspaceRegistry registry;
     private final RequirementAnalysisService analysisService;
+    private final ApprovalIdentity identity;
+    private final ApprovalOwnership ownership;
 
     /**
      * 中断索引。Graph 的 invoke 会把 InterruptionMetadata 作为输出返回，但不会在
@@ -48,18 +52,27 @@ public class WorkflowApprovalController {
 
     public WorkflowApprovalController(@Qualifier("requirementToCodeGraph") CompiledGraph graph,
                                       WorkspaceRegistry registry,
-                                      RequirementAnalysisService analysisService) {
+                                      RequirementAnalysisService analysisService,
+                                      ApprovalIdentity identity,
+                                      ApprovalOwnership ownership) {
         this.graph = graph;
         this.registry = registry;
         this.analysisService = analysisService;
+        this.identity = identity;
+        this.ownership = ownership;
     }
 
     /** 启动一次带审批断点的新流程 */
     @PostMapping("/start")
-    public Map<String, Object> start(@RequestBody StartRequest req) throws Exception {
+    public Map<String, Object> start(@RequestBody StartRequest req,
+                                     @RequestHeader(value = ApprovalIdentity.HEADER, required = false) String userId)
+            throws Exception {
+        String owner = identity.resolve(userId);
         RequirementSpec spec = resolveSpec(req);
         String threadId = (req.threadId() == null || req.threadId().isBlank())
                 ? "approval-" + UUID.randomUUID() : req.threadId();
+        // 必须先绑定归属再跑图：threadId 冲突时不能覆盖他人检查点，也不能白烧模型调用
+        ownership.bind(threadId, owner);
         RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
 
         Map<String, Object> input = new HashMap<>();
@@ -89,7 +102,9 @@ public class WorkflowApprovalController {
 
     /** 查询挂起中的审批；不返回图状态里的敏感信息 */
     @GetMapping("/{threadId}")
-    public Map<String, Object> status(@PathVariable String threadId) {
+    public Map<String, Object> status(@PathVariable String threadId,
+                                      @RequestHeader(value = ApprovalIdentity.HEADER, required = false) String userId) {
+        ownership.requireOwner(threadId, identity.resolve(userId));
         RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
         Pending waiting = pending.get(threadId);
         Map<String, Object> out = new HashMap<>();
@@ -108,7 +123,11 @@ public class WorkflowApprovalController {
     /** 提交决策并恢复流程 */
     @PostMapping("/{threadId}/decide")
     public Map<String, Object> decide(@PathVariable String threadId,
-                                      @RequestBody DecideRequest req) throws Exception {
+                                      @RequestBody DecideRequest req,
+                                      @RequestHeader(value = ApprovalIdentity.HEADER, required = false) String userId)
+            throws Exception {
+        // 归属校验必须在读取 pending 之前，否则越权者能借错误信息探测他人线程是否存在
+        ownership.requireOwner(threadId, identity.resolve(userId));
         RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
         Pending waiting = pending.get(threadId);
         if (waiting == null) {

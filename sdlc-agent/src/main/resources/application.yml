@@ -75,6 +75,12 @@ app:
       max-files-per-session: ${AGENT_MAX_FILES:20}
       max-lines-per-file: ${AGENT_MAX_LINES_PER_FILE:2000}
       max-diff-lines: ${AGENT_MAX_DIFF_LINES:5000}
+      # 审批会话归属：身份来自网关注入的 X-User-Id。
+      # 生产环境打开 require-identity，并确保网关覆盖客户端传入的同名头；
+      # 否则客户端可伪造身份，归属校验只能防「猜到 threadId」。
+      auth:
+        require-identity: ${AGENT_REQUIRE_IDENTITY:false}
+        anonymous-user: ${AGENT_ANONYMOUS_USER:anonymous}
       git:
         # HEAD 跟随当前分支，避免 main 不存在时建不出 worktree
         base-branch: ${AGENT_BASE_BRANCH:HEAD}

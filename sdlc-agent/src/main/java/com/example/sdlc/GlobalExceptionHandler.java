@@ -1,5 +1,6 @@
 package com.example.sdlc;
 
+import com.example.sdlc.graph.ForbiddenException;
 import com.example.sdlc.workspace.WorkspaceException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -20,6 +21,12 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(IllegalStateException.class)
     public ResponseEntity<?> conflict(IllegalStateException e) {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", e.getMessage()));
+    }
+
+    /** 审批会话归属校验失败：403，响应不携带任何会话状态 */
+    @ExceptionHandler(ForbiddenException.class)
+    public ResponseEntity<?> forbidden(ForbiddenException e) {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("error", e.getMessage()));
     }
 
     /** 沙箱/审批流程：客户端错误 400，git 或 GitHub 侧失败 500 */

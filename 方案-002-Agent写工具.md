@@ -226,6 +226,8 @@ design → code → selfReview → [门禁] → approval → END
 
 一次性 token **不写进图状态**，只在 `decide` 的响应里返回。图内不放 git 能力这条原则不变。
 
+**threadId 归属绑定**：`start` 时把线程绑到请求头 `X-User-Id`（缺失时默认 `anonymous`），`status` / `decide` 在访问图状态前先校验归属，越权返回 403 且不泄漏 `workspaceId` / 变更集 / token。threadId 一经占用不可复用，防止读到 `MemorySaver` 里的旧检查点。生产环境应设 `AGENT_REQUIRE_IDENTITY=true`，并由可信网关覆盖客户端传入的同名头；服务若直接暴露在公网，客户端可自行伪造该头，归属校验只能防「猜到 threadId」，不能防身份伪造。
+
 ---
 
 ## 10. 测试计划
@@ -350,7 +352,7 @@ export JAVA_HOME="/c/Program Files/Microsoft/jdk-21.0.13.103-hotspot"
 
 **一个实测坑**：`graph.invoke()` 中断时返回的是 `InterruptionMetadata` 输出，但 `getPendingInterruption(threadId)` 查不到。跨请求的挂起索引由 Controller 自己登记，不能依赖该 API；恢复仍用官方的 `updateState` + `withResume()`。
 
-**限制**：`MemorySaver` 是进程内的，应用重启后未决审批丢失；多用户场景需给 threadId 绑定身份，否则可越权恢复他人会话。
+**限制**：`MemorySaver` 是进程内的，应用重启后未决审批丢失；身份头 `X-User-Id` 必须由可信网关注入，否则客户端可伪造身份（详见第 9 节）。访谈会话 `sessionId` 尚未做归属绑定，当前只保护 `threadId`。
 
 ### 待做
 
@@ -494,3 +496,33 @@ files         = [README.md]  (+8/-0)
 **环境坑**：v4-pro 在这轮验证中连续三次触发 `StreamResetException: stream was reset: CANCEL`（代理 HTTP/2 抖动，直接调 API 正常）。临时切到 `deepseek-flash` 后一次通过，验证完已把 `.env.local` 恢复为 `deepseek-v4-pro`。这与 Graph 逻辑无关。
 
 **全套测试**：142 个用例通过（137 执行 + 5 集成跳过），比 P3 多 14 个。
+
+---
+
+## 20. P6：threadId 多用户归属校验（2026-12-08）
+
+**问题**：`threadId` 是恢复凭证，原先只校验存在性——猜到 ID 的人可查询他人变更集、提交决策并拿到一次性 token。
+
+**实现**：不引入认证框架，用网关注入的 `X-User-Id` 做轻量归属绑定。
+
+| 组件 | 职责 |
+| --- | --- |
+| `ApprovalIdentity` | 解析 `X-User-Id`，trim、限长 128；缺失时默认 `anonymous` 或按配置拒绝 |
+| `ApprovalOwnership` | `threadId → owner` 进程内绑定，一经占用不可复用 |
+| `ForbiddenException` | 403，响应体只有 `error`，不含 `workspaceId` / 变更集 / token |
+
+`start` 在跑图**之前**绑定归属（冲突时不覆盖他人检查点、不白烧模型调用）；`status` / `decide` 在访问图状态**之前**校验归属。越权一律 403，且无法借错误信息探测线程是否存在。
+
+**配置**：
+
+```yaml
+app.agent.write.auth:
+  require-identity: false   # AGENT_REQUIRE_IDENTITY=true 时缺失身份头直接 403
+  anonymous-user: anonymous
+```
+
+**部署约束（重要）**：`X-User-Id` 必须由可信网关/反向代理注入并覆盖客户端同名头。若服务直接暴露公网或客户端可自行指定该头，归属校验只能防「猜到 threadId」，**不能防身份伪造**。这是部署侧责任，代码无法独自解决。
+
+**未覆盖**：访谈会话 `sessionId` 尚未做归属绑定，当前只保护 `threadId`。`MemorySaver` 与归属映射同为进程内状态，重启后未决审批丢失。
+
+**测试**：新增 21 个用例——`ApprovalIdentityTest`(6)、`ApprovalOwnershipTest`(6)、`WorkflowApprovalOwnershipTest`(6，含越权不触碰图/检查点)、`ApprovalHttpSecurityTest`(3，真实 HTTP 层确认 header 解析与 403 无泄漏)。全套 163 个用例通过（158 执行 + 5 集成跳过）。
