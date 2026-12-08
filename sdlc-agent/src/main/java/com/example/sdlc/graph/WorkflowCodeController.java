@@ -2,6 +2,7 @@ package com.example.sdlc.graph;
 
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.example.sdlc.requirement.InterviewSession;
 import com.example.sdlc.requirement.RequirementAnalysisService;
 import com.example.sdlc.requirement.RequirementSpec;
@@ -62,8 +63,12 @@ public class WorkflowCodeController {
     }
 
     private Map<String, Object> runGraph(RequirementSpec spec) throws Exception {
-        OverAllState state = graph.invoke(Map.of("spec", spec, "refineRound", 0, "reviewRound", 0))
-                .orElseThrow(() -> new IllegalStateException("流程无输出"));
+        // 图带检查点保存器，每次同步运行用独立 threadId，避免与其他会话串线
+        RunnableConfig config = RunnableConfig.builder()
+                .threadId("sync-" + java.util.UUID.randomUUID()).build();
+        OverAllState state = graph.invoke(
+                Map.of("spec", spec, "refineRound", 0, "reviewRound", 0, "pauseForApproval", false),
+                config).orElseThrow(() -> new IllegalStateException("流程无输出"));
         return state.data();
     }
 

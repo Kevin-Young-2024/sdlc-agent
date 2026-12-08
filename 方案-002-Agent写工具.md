@@ -153,9 +153,17 @@ CREATED ──write──> DIRTY ──collect──> PENDING ──approve─�
 
 超限时工具返回明确错误，让模型自己收敛，而不是静默截断。
 
-### 6.4 可选：沙箱内编译验证
+### 6.4 沙箱内编译验证（已实现）
 
-`verifyBuild()` 只接受**硬编码白名单命令**（`mvn -q -o compile`、`npm test`），不接受模型传任意命令，超时 120s，输出回灌给模型自修。一期不开，二期按需。
+`CompileCheckService` 只接受 `app.code-review.compile.commands` 里的管理员配置，模型既看不到也传不进命令。按「标记文件存在 + 改动后缀命中」选第一条规则：
+
+| 标记 | 触发后缀 | 命令 |
+| --- | --- | --- |
+| `pom.xml` | `.java` / `.kt` | `mvn -o -q -DskipTests compile` |
+| `build.gradle` | `.java` / `.kt` | `gradle compileJava --offline --no-daemon` |
+| `package.json` | `.js` / `.jsx` / `.ts` / `.tsx` | `npm run build --if-present` |
+
+只在改动涉及源码时跑；README 之类文档改动直接跳过。命令用 `ProcessBuilder` 参数数组、**不经过 shell**，shell 解释器作为可执行程序时直接拒绝；环境变量剔除含 TOKEN/KEY/SECRET/PASSWORD/CREDENTIAL 的项；超时 180s 后强杀，输出上限 4000 字符。编译失败作为一条 `reviewIssue` 让自审回流 `code`，而不是只记日志。
 
 ---
 
@@ -202,7 +210,7 @@ app:
 ## 9. 与 Graph 的接入
 
 ```
-design → code → selfReview → [门禁] → END（PENDING，等人工审批）
+design → code → selfReview → [门禁] → approval → END
 ```
 
 - `code` 节点：输入 `DesignSpec`，跑「模型 + 4 个写工具」的循环，输出 `workspaceId` / `changes`
@@ -211,9 +219,12 @@ design → code → selfReview → [门禁] → END（PENDING，等人工审批�
 
 **双图设计**：`requirementToDesignGraph` 保持原行为；`requirementToCodeGraph` 仅在写工具开启时注册。原因是 `CodeService` / `WorkspaceRegistry` 都受 `app.agent.write.enabled` 控制——若直接把 `CodeNode` 注入原图，默认配置下连设计流程都启动不了。
 
-**审批不进图**。Graph `invoke` 是同步的，人工审批是异步的。图跑到 `END` 时返回 `workspaceId` + 变更集，人审批走 `/api/agent/workspaces/{id}/submit|approve|commit|push|pull-request`。二期若需图内断点续跑，再引入 `MemorySaver` + `interrupt`，属额外改造。
+**两条审批路径并存**：
 
-新增 REST 入口：`POST /api/workflow/implement/{sessionId}` 与 `/api/workflow/implement/from-spec`，同样受写工具开关控制。
+1. 老入口 `POST /api/workflow/implement/{sessionId}` / `/from-spec` 不传 `pauseForApproval`，`approval` 节点直通，图结束于变更集就绪，审批仍走 `/api/agent/workspaces/{id}/submit|approve|commit|push|pull-request`。
+2. 新入口 `/api/workflow/approvals/start` 传 `pauseForApproval=true`，`ApprovalNode` 用 `MemorySaver` + `InterruptableAction` 在图内挂起；`decide` 通过 `updateState` + `withResume()` 恢复，恢复后复用既有 `freeze()` / `approve()` 发放一次性 token。
+
+一次性 token **不写进图状态**，只在 `decide` 的响应里返回。图内不放 git 能力这条原则不变。
 
 ---
 
@@ -328,9 +339,22 @@ export JAVA_HOME="/c/Program Files/Microsoft/jdk-21.0.13.103-hotspot"
 
 测试：`SelfReviewNodeTest`(7)、`CodeNodeTest`(3)、`CodeWorkflowGraphTest`(3)，覆盖正常通过、空变更、禁写路径、凭据扫描、diff 截断、回流重试与上限转人工。
 
+### 已完成（P5：可选增强）
+
+| 组件 | 职责 |
+| --- | --- |
+| `CompileCheckProperties` / `CompileCheckService` | 白名单编译校验，沙箱内执行、去凭证、限时、输出截断 |
+| `ApprovalNode` | `AsyncNodeActionWithConfig` + `InterruptableAction`，仅 `pauseForApproval=true` 时挂起 |
+| `WorkflowApprovalController` | `/api/workflow/approvals/start|{threadId}|{threadId}/decide` |
+| `CodeWorkflowConfig` | 全流程图加 `approval` 节点与 `MemorySaver`，自审通过才进入审批 |
+
+**一个实测坑**：`graph.invoke()` 中断时返回的是 `InterruptionMetadata` 输出，但 `getPendingInterruption(threadId)` 查不到。跨请求的挂起索引由 Controller 自己登记，不能依赖该 API；恢复仍用官方的 `updateState` + `withResume()`。
+
+**限制**：`MemorySaver` 是进程内的，应用重启后未决审批丢失；多用户场景需给 threadId 绑定身份，否则可越权恢复他人会话。
+
 ### 待做
 
-无明确待做项。可选增强：图内断点续跑（`MemorySaver` + `interrupt`）、`verifyBuild` 白名单编译校验。
+无明确待做项。
 
 ---
 
@@ -447,3 +471,26 @@ needHumanReview=true   // 设计自审提示的人工确认项，仅作信息，
 **一个环境坑**：首次调用在 DesignNode 的模型请求处报 `OpenAIInvalidDataException: Error reading response`，根因是 `okhttp3 ... StreamResetException: stream was reset: CANCEL`——代理的 HTTP/2 抖动，不是图逻辑问题；原样重试即成功。排查时先看堆栈根因，不要急着改 Graph。
 
 **测试**：全套 128 个用例通过（123 执行 + 5 集成跳过），比接入前多 13 个。另外带 `AGENT_WRITE_ENABLED=true` 实际启动过应用，确认两张 `CompiledGraph` bean 的 `@Qualifier` 注入无歧义。
+
+---
+
+## 19. P5 增强验证结果（2026-12-08）
+
+**编译白名单**：`CompileCheckServiceTest`(7) 覆盖命中成功、失败退出码/输出、后缀未命中、标记文件缺失、总开关关闭、shell 拒绝、凭证剔除；`SelfReviewCompileTest`(3) 确认编译失败会让自审回流、"没跑编译"不算失败。
+
+**断点续跑**：`ApprovalNodeTest`(4) 在真实 `StateGraph` + `MemorySaver` 上跑通挂起 → `updateState` → `withResume()` → 完成，覆盖批准、驳回、不暂停直通、已有决策不二次中断。
+
+**REST 端到端**（`POST /api/workflow/approvals/start`）：
+
+```
+threadId      = approval-431df9e5-ea88-45cf-bba3-5698cfa4b9d0
+status        = WAITING_APPROVAL
+workspaceId   = ws-0c852462aad5
+files         = [README.md]  (+8/-0)
+```
+
+`GET /{threadId}` 返回 `waiting=true, node=approval`；`POST /{threadId}/decide` 提交 `approved` 后返回 `approvalStatus=APPROVED` 和一次性 `approvalToken`，再次查询 `waiting=false`。主仓库无沙箱残留，测试沙箱已丢弃。
+
+**环境坑**：v4-pro 在这轮验证中连续三次触发 `StreamResetException: stream was reset: CANCEL`（代理 HTTP/2 抖动，直接调 API 正常）。临时切到 `deepseek-flash` 后一次通过，验证完已把 `.env.local` 恢复为 `deepseek-v4-pro`。这与 Graph 逻辑无关。
+
+**全套测试**：142 个用例通过（137 执行 + 5 集成跳过），比 P3 多 14 个。

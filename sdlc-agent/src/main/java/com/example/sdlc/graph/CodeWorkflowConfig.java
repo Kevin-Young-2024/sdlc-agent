@@ -3,6 +3,8 @@ package com.example.sdlc.graph;
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.CompileConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
+import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -16,18 +18,31 @@ import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
  * 写工具开启时才注册的全流程图。
  *
  *   START → score → [门禁] → design → code → selfReview → [自审门禁]
- *                                    ↑                      ├─ passed → END
+ *                                    ↑                      ├─ passed → approval → END
  *                                    └────── retry ──────────┴─ escalated → END
+ *
+ * approval 节点默认直通；只有 pauseForApproval=true 时才用 MemorySaver 挂起等人工决策。
+ * 恢复后的冻结变更集、token 发放仍走既有 WorkspaceRegistry，图内不放一次性凭证。
  *
  * 与需求→设计图分开注册有两个原因：
  * 1. CodeNode 依赖的 CodeService / WorkspaceRegistry 在写工具关闭时不存在，
  *    直接注入会让默认配置连设计流程都启动失败；
- * 2. 人工审批是异步的，不进 Graph。图结束于"自审通过 + 变更集就绪"，
- *    后续 submit/approve/commit/push/PR 仍由 AgentWriteController 驱动。
+ * 2. 原图不加载检查点保存器，保持需求→设计流程的轻量与行为不变。
  */
 @Configuration
 @ConditionalOnProperty(name = "app.agent.write.enabled", havingValue = "true")
 public class CodeWorkflowConfig {
+
+    /** 便捷重载：不需要自定义审批节点时使用，也兼容原有拓扑单测 */
+    CompiledGraph requirementToCodeGraph(
+            ScoreNode scoreNode,
+            DesignNode designNode,
+            RefineNode refineNode,
+            CodeNode codeNode,
+            SelfReviewNode selfReviewNode) throws Exception {
+        return requirementToCodeGraph(scoreNode, designNode, refineNode, codeNode,
+                selfReviewNode, new ApprovalNode());
+    }
 
     @Bean
     public CompiledGraph requirementToCodeGraph(
@@ -35,31 +50,36 @@ public class CodeWorkflowConfig {
             DesignNode designNode,
             RefineNode refineNode,
             CodeNode codeNode,
-            SelfReviewNode selfReviewNode) throws Exception {
+            SelfReviewNode selfReviewNode,
+            ApprovalNode approvalNode) throws Exception {
 
         StateGraph graph = new StateGraph(SdlcWorkflowConfig.keyStrategies());
         SdlcWorkflowConfig.addFrontHalf(graph, scoreNode, designNode, refineNode);
 
         graph.addNode("code", node_async(codeNode));
         graph.addNode("selfReview", node_async(selfReviewNode));
+        graph.addNode("approval", approvalNode);
 
         graph.addEdge("design", "code");
         graph.addEdge("code", "selfReview");
+        graph.addEdge("approval", StateGraph.END);
 
         graph.addConditionalEdges(
                 "selfReview",
                 edge_async(state -> {
                     Boolean passed = state.value("reviewPassed", false);
-                    if (passed) return "finish";
+                    if (passed) return "approve";
                     Boolean escalated = state.value("reviewEscalated", false);
-                    return escalated ? "finish" : "retry";
+                    return escalated ? "escalate" : "retry";
                 }),
                 Map.of(
-                        "finish", StateGraph.END,
+                        "approve", "approval",
+                        "escalate", StateGraph.END,
                         "retry", "code"
                 )
         );
 
-        return graph.compile(CompileConfig.builder().build());
+        SaverConfig saver = SaverConfig.builder().register(MemorySaver.builder().build()).build();
+        return graph.compile(CompileConfig.builder().saverConfig(saver).build());
     }
 }

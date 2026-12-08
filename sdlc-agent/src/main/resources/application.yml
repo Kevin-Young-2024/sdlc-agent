@@ -92,6 +92,23 @@ app:
         pr-base-branch: ${GITHUB_PR_BASE:main}
         token-env: GITHUB_TOKEN
 
+  # 自审阶段的编译校验：命令来自管理员配置，模型无法指定，也没走 shell
+  code-review:
+    compile:
+      enabled: ${COMPILE_CHECK_ENABLED:true}
+      timeout-seconds: ${COMPILE_CHECK_TIMEOUT:180}
+      max-output-chars: 4000
+      commands:
+        - marker: pom.xml
+          triggers: [.java, .kt]
+          args: ["mvn", "-o", "-q", "-DskipTests", "compile"]
+        - marker: build.gradle
+          triggers: [.java, .kt]
+          args: ["gradle", "compileJava", "--offline", "--no-daemon"]
+        - marker: package.json
+          triggers: [.js, .jsx, .ts, .tsx]
+          args: ["npm", "run", "build", "--if-present"]
+
 server:
   port: 18080
 

@@ -52,6 +52,13 @@ public class SdlcWorkflowConfig {
             strategies.put("reviewEscalated", new ReplaceStrategy());
             strategies.put("reviewFeedback", new ReplaceStrategy());
             strategies.put("reviewIssues", new ReplaceStrategy());
+            // 编译校验与图内审批断点。暂停参数由调用方显式给，默认不暂停
+            strategies.put("compileCheck", new ReplaceStrategy());
+            strategies.put("workspacePath", new ReplaceStrategy());
+            strategies.put("pauseForApproval", new ReplaceStrategy());
+            strategies.put("approvalDecision", new ReplaceStrategy());
+            strategies.put("approvalNote", new ReplaceStrategy());
+            strategies.put("approvalStatus", new ReplaceStrategy());
             return strategies;
         };
     }

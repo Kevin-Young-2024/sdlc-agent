@@ -41,8 +41,11 @@ public class CodeNode implements NodeAction {
         CodeService.CodeResult result =
                 codeService.implementIn(ws, codeService.taskFromDesign(design, feedback));
 
+        // 自审要靠它定位沙箱执行白名单编译；存字符串避免检查点序列化 Path
+        String workspacePath = ws.dir() == null ? "" : ws.dir().toString();
         return Map.of(
                 "workspaceId", result.workspaceId(),
+                "workspacePath", workspacePath,
                 "codeResult", result,
                 "changes", result.changes(),
                 // 反馈已被本轮消费，清空避免影响下一轮自审

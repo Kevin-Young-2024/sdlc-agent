@@ -3,14 +3,19 @@ package com.example.sdlc.graph;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.action.NodeAction;
 import com.example.sdlc.workspace.ChangeSet;
+import com.example.sdlc.workspace.CompileCheckService;
 import com.example.sdlc.workspace.FileChange;
 import com.example.sdlc.workspace.SandboxPathGuard;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * 编码自审节点。
@@ -26,12 +31,31 @@ public class SelfReviewNode implements NodeAction {
 
     public static final int MAX_REVIEW_ROUNDS = 2;
 
+    private final CompileCheckService compileCheck;
+
+    /** 保留无参构造，便于纯逻辑单测 */
+    public SelfReviewNode() {
+        this(null);
+    }
+
+    @Autowired
+    public SelfReviewNode(CompileCheckService compileCheck) {
+        this.compileCheck = compileCheck;
+    }
+
     @Override
     public Map<String, Object> apply(OverAllState state) throws Exception {
         ChangeSet changes = (ChangeSet) state.value("changes").orElse(null);
         int round = state.value("reviewRound", 0);
 
         List<String> issues = review(changes);
+
+        List<String> compileIssues = new ArrayList<>();
+        Optional<CompileCheckService.Result> compileResult = runCompileCheck(state, changes);
+        compileResult.filter(r -> r.run() && !r.ok()).ifPresent(r -> compileIssues.add(
+                "编译校验失败（" + r.command() + "，exit=" + r.exitCode() + "）：\n"
+                        + (r.output().isBlank() ? "(无输出)" : r.output())));
+        issues.addAll(compileIssues);
 
         boolean passed = issues.isEmpty();
         int nextRound = round + 1;
@@ -42,13 +66,25 @@ public class SelfReviewNode implements NodeAction {
                 : "自审未通过（第 " + nextRound + " 轮）：\n- "
                     + String.join("\n- ", issues) + "\n请修正后重新交付。";
 
-        return Map.of(
-                "reviewPassed", passed,
-                "reviewRound", nextRound,
-                "reviewEscalated", escalated,
-                "reviewFeedback", feedback,
-                "reviewIssues", issues
-        );
+        Map<String, Object> out = new HashMap<>();
+        out.put("reviewPassed", passed);
+        out.put("reviewRound", nextRound);
+        out.put("reviewEscalated", escalated);
+        out.put("reviewFeedback", feedback);
+        out.put("reviewIssues", issues);
+        compileResult.ifPresent(r -> out.put("compileCheck", r));
+        return out;
+    }
+
+    private Optional<CompileCheckService.Result> runCompileCheck(OverAllState state, ChangeSet changes) {
+        if (compileCheck == null || changes == null || changes.isEmpty()) {
+            return Optional.empty();
+        }
+        String path = state.value("workspacePath", String.class).orElse("");
+        if (path.isBlank()) {
+            return Optional.empty();
+        }
+        return compileCheck.check(Path.of(path), changes);
     }
 
     /** 纯函数，便于单测；不改任何外部状态 */
