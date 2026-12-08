@@ -1,5 +1,6 @@
 package com.example.sdlc.graph;
 
+import com.example.sdlc.identity.ForbiddenException;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 

@@ -3,6 +3,7 @@ package com.example.sdlc.graph;
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.example.sdlc.identity.RequestIdentity;
+import com.example.sdlc.identity.SessionOwnership;
 import com.example.sdlc.requirement.InterviewSession;
 import com.example.sdlc.requirement.RequirementAnalysisService;
 import com.example.sdlc.requirement.RequirementSpec;
@@ -39,11 +40,9 @@ public class WorkflowController {
     public Object runDesign(@PathVariable String sessionId,
                             @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId)
             throws Exception {
-        sessionOwnership.requireOwner(sessionId, identity.resolve(userId));
-        InterviewSession session = analysisService.getSession(sessionId);
-        if (session == null) {
-            throw new IllegalArgumentException("会话不存在: " + sessionId);
-        }
+        String owner = identity.resolve(userId);
+        sessionOwnership.requireOwner(sessionId, owner);
+        InterviewSession session = analysisService.getSession(sessionId, owner);
         if (session.status() != InterviewSession.Status.PASSED) {
             throw new IllegalStateException(
                     "需求未通过门禁，不能进入设计。当前状态: " + session.status()

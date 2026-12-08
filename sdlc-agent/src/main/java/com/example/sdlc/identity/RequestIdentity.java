@@ -1,6 +1,5 @@
 package com.example.sdlc.identity;
 
-import com.example.sdlc.graph.ForbiddenException;
 import org.springframework.stereotype.Component;
 
 /**

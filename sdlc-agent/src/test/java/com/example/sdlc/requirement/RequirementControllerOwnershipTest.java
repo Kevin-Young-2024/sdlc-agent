@@ -1,7 +1,7 @@
 package com.example.sdlc.requirement;
 
 import com.example.sdlc.GlobalExceptionHandler;
-import com.example.sdlc.graph.SessionOwnership;
+import com.example.sdlc.identity.SessionOwnership;
 import com.example.sdlc.identity.IdentityProperties;
 import com.example.sdlc.identity.RequestIdentity;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,9 +38,9 @@ class RequirementControllerOwnershipTest {
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
 
-        when(service.start("一个需求")).thenReturn(new RequirementAnalysisService.InterviewResult(
+        when(service.start("一个需求", "alice")).thenReturn(new RequirementAnalysisService.InterviewResult(
                 "s-1", "请补充验收标准", InterviewSession.Status.INTERVIEWING, null, null));
-        when(service.getSession("s-1")).thenReturn(new InterviewSession("s-1"));
+        when(service.getSession(anyString(), anyString())).thenReturn(new InterviewSession("s-1"));
     }
 
     @Test
@@ -52,7 +52,8 @@ class RequirementControllerOwnershipTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.sessionId").value("s-1"));
 
-        ownership.requireOwner("s-1", "alice");
+        // 身份必须透传到 Service：绑定由 Service 在创建时完成，Controller 不再自己 bind
+        verify(service).start("一个需求", "alice");
     }
 
     @Test
@@ -75,7 +76,7 @@ class RequirementControllerOwnershipTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"answer\":\"补充信息\"}"))
                 .andExpect(status().isForbidden());
-        verify(service, never()).answer(anyString(), anyString());
+        verify(service, never()).answer(anyString(), anyString(), anyString());
     }
 
     @Test

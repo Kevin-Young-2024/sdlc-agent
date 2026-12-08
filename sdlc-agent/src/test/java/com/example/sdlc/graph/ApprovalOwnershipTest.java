@@ -1,5 +1,7 @@
 package com.example.sdlc.graph;
 
+import com.example.sdlc.identity.ForbiddenException;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 

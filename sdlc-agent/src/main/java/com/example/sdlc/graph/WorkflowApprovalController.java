@@ -5,6 +5,7 @@ import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.example.sdlc.identity.RequestIdentity;
+import com.example.sdlc.identity.SessionOwnership;
 import com.example.sdlc.requirement.InterviewSession;
 import com.example.sdlc.requirement.RequirementAnalysisService;
 import com.example.sdlc.requirement.RequirementSpec;
@@ -194,10 +195,7 @@ public class WorkflowApprovalController {
     private RequirementSpec resolveSpec(StartRequest req, String owner) {
         if (req.sessionId() != null && !req.sessionId().isBlank()) {
             sessionOwnership.requireOwner(req.sessionId(), owner);
-            InterviewSession session = analysisService.getSession(req.sessionId());
-            if (session == null) {
-                throw new IllegalArgumentException("会话不存在: " + req.sessionId());
-            }
+            InterviewSession session = analysisService.getSession(req.sessionId(), owner);
             if (session.status() != InterviewSession.Status.PASSED) {
                 throw new IllegalStateException("需求未通过门禁，不能进入编码");
             }

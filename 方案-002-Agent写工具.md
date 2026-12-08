@@ -228,7 +228,7 @@ design → code → selfReview → [门禁] → approval → END
 
 **threadId 归属绑定**：`start` 时把线程绑到请求头 `X-User-Id`（缺失时默认 `anonymous`），`status` / `decide` 在访问图状态前先校验归属，越权返回 403 且不泄漏 `workspaceId` / 变更集 / token。threadId 一经占用不可复用，防止读到 `MemorySaver` 里的旧检查点。
 
-**sessionId 归属绑定**：`intake` 创建访谈时绑定 `X-User-Id`；`answer` / `snapshot` 及三个图入口（`/design/{id}`、`/implement/{id}`、带 sessionId 的审批 `start`）在读会话前校验归属。sessionId 由服务端 UUID 生成，客户端无法指定，绑定用于防猜到 UUID 后越权读取访谈内容或消费已通过的 Spec。身份解析 `RequestIdentity` 是全局组件，写工具关闭时访谈接口同样可用。
+**sessionId 归属绑定**：归属强制点在 `RequirementAnalysisService`——`start` 在创建会话**之前**绑定 `X-User-Id`（身份为空直接 403，不产生无主会话、不白烧模型调用），`answer` / `getSession` 先校验归属再读内存。所有入口（`intake` / `answer` / `snapshot`、`/design/{id}`、`/implement/{id}`、带 sessionId 的审批 `start`）都只能拿到已校验身份的方法签名，Controller 另留一层边界校验做纵深防御。`SessionOwnership` 采用 **fail-closed**：未绑定的会话一律拒绝，将来新增入口若漏绑，后果是"会话不可访问"而不是"会话公开"。sessionId 由服务端 UUID 生成，客户端无法指定，绑定用于防猜到 UUID 后越权读取访谈内容或消费已通过的 Spec。身份解析 `RequestIdentity` 是全局组件，写工具关闭时访谈接口同样可用。
 
 生产环境应设 `AGENT_REQUIRE_IDENTITY=true`，并由可信网关覆盖客户端传入的同名头；服务若直接暴露在公网，客户端可自行伪造该头，归属校验只能防「猜到 ID」，不能防身份伪造。
 
@@ -547,3 +547,25 @@ app.agent.write.auth:
 **顺带修了一个既有缺陷**：`GET /api/requirements/{sessionId}` 原先把 `InterviewSession` 直接交给 Jackson，但其 accessor 是 `id()` 形式而非 `getId()`，实际响应一直是 `{}`。Controller 现在显式组装 `id / round / status / spec / score / transcript` 字段。
 
 **测试**：新增 11 个用例——`SessionOwnershipTest`(5)、`RequirementControllerOwnershipTest`(5，HTTP 层越权 403 且不泄漏 transcript/spec)、`WorkflowApprovalOwnershipTest` 增加 sessionId 越权场景(1)；`ApprovalIdentityTest` 重命名为 `RequestIdentityTest`。全套 **174 个用例通过**（169 执行 + 5 集成跳过）。
+
+---
+
+## 22. P8：归属强制点下沉到 Service（2026-12-08）
+
+**P7 留下的问题**：归属校验写在 Controller 里，Service 层完全不设防；`requireOwner` 对未绑定会话直接放行（fail-open）。前者意味着任何新入口（CLI、批处理、消息队列、Graph 内部调用）都能绕开校验；后者意味着任何一条漏绑的创建路径都会让会话变成公开可访问。
+
+**改动**：
+
+| 项 | 之前 | 现在 |
+| --- | --- | --- |
+| 强制点 | Controller 逐个判断 | `RequirementAnalysisService` 的 `start` / `answer` / `getSession` |
+| 方法签名 | `start(req)` / `answer(id, text)` / `getSession(id)` | 全部追加 `owner` 参数，漏传编译不过 |
+| 未绑定会话 | 放行 | 403（fail-closed） |
+| 重复绑定 | 覆盖归属 | 同 owner 幂等；他人占用则 403 |
+| 包位置 | `com.example.sdlc.graph` | `com.example.sdlc.identity`（`SessionOwnership`、`ForbiddenException` 一起迁移，消除 identity → graph 反向依赖） |
+
+`start` 在**创建会话之前**绑定：身份为空直接拒绝，不会留下"已创建但无主"的会话，也不会白跑一次模型调用。Controller 仍保留一层归属校验，作为进入业务前的快速拦截（越权不触达 Service、不触达模型）。
+
+新增 `release(sessionId)`，供会话结束/归档时清理进程内映射；目前尚无自动淘汰，映射与会话同生命周期（都随重启清空）。
+
+**测试**：新增 `RequirementAnalysisServiceOwnershipTest`（6 个用例，含"绕过 Controller 直接读会话仍被拒""他人推进在进模型前被拦""空身份不产生会话"）；`SessionOwnershipTest` 增加 fail-closed / 重复绑定 / release 场景（7 个）；`RequirementControllerOwnershipTest` 改为验证身份透传到 Service。全套 **182 个用例通过**（177 执行 + 5 集成跳过）。

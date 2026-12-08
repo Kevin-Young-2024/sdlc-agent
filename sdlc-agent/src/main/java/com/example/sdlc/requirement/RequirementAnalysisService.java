@@ -1,5 +1,6 @@
 package com.example.sdlc.requirement;
 
+import com.example.sdlc.identity.SessionOwnership;
 import com.example.sdlc.requirement.history.HistoryReferenceProvider;
 import com.example.sdlc.requirement.history.RequirementArchiveService;
 import org.slf4j.Logger;
@@ -75,21 +76,31 @@ public class RequirementAnalysisService {
     private final RepositoryReadTools readTools;
     private final RequirementArchiveService archiveService;
     private final HistoryReferenceProvider historyReference;
+    private final SessionOwnership sessionOwnership;
     private final Map<String, InterviewSession> sessions = new ConcurrentHashMap<>();
 
     public RequirementAnalysisService(ChatClient.Builder chatClientBuilder,
                                       RepositoryReadTools readTools,
                                       RequirementArchiveService archiveService,
-                                      HistoryReferenceProvider historyReference) {
+                                      HistoryReferenceProvider historyReference,
+                                      SessionOwnership sessionOwnership) {
         this.chatClient = chatClientBuilder.build();
         this.readTools = readTools;
         this.archiveService = archiveService;
         this.historyReference = historyReference;
+        this.sessionOwnership = sessionOwnership;
     }
 
-    /** 开始一次新访谈，返回首轮追问 */
-    public InterviewResult start(String rawRequirement) {
+    /**
+     * 开始一次新访谈，返回首轮追问。
+     *
+     * 归属在创建会话之前绑定：绑定失败（身份为空/ID 冲突）时不会产生"无主会话"，
+     * 也不会白跑一次模型调用。
+     */
+    public InterviewResult start(String rawRequirement, String owner) {
         String sessionId = UUID.randomUUID().toString();
+        sessionOwnership.bind(sessionId, owner);
+
         InterviewSession session = new InterviewSession(sessionId);
         sessions.put(sessionId, session);
 
@@ -107,11 +118,8 @@ public class RequirementAnalysisService {
     }
 
     /** 继续访谈：用户回答后，先判断能否固化 Spec，不能则继续追问 */
-    public InterviewResult answer(String sessionId, String userAnswer) {
-        InterviewSession session = sessions.get(sessionId);
-        if (session == null) {
-            throw new IllegalArgumentException("会话不存在: " + sessionId);
-        }
+    public InterviewResult answer(String sessionId, String userAnswer, String owner) {
+        InterviewSession session = getSession(sessionId, owner);
         if (session.status() != InterviewSession.Status.INTERVIEWING
                 && session.status() != InterviewSession.Status.REFINING) {
             throw new IllegalStateException("会话已结束，状态: " + session.status());
@@ -181,8 +189,17 @@ public class RequirementAnalysisService {
                 .entity(FeasibilityScore.class);
     }
 
-    public InterviewSession getSession(String sessionId) {
-        return sessions.get(sessionId);
+    /**
+     * 读取会话。归属校验在这里统一做，所有调用方（REST、Graph、将来的新入口）
+     * 都绕不过去；未绑定或非归属人一律 403。
+     */
+    public InterviewSession getSession(String sessionId, String owner) {
+        sessionOwnership.requireOwner(sessionId, owner);
+        InterviewSession session = sessions.get(sessionId);
+        if (session == null) {
+            throw new IllegalArgumentException("会话不存在: " + sessionId);
+        }
+        return session;
     }
 
     /** 一次访谈交互的返回结果 */

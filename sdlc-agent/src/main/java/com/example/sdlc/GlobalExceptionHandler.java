@@ -1,6 +1,6 @@
 package com.example.sdlc;
 
-import com.example.sdlc.graph.ForbiddenException;
+import com.example.sdlc.identity.ForbiddenException;
 import com.example.sdlc.workspace.WorkspaceException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;

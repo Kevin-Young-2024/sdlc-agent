@@ -1,7 +1,5 @@
-package com.example.sdlc.graph;
+package com.example.sdlc.identity;
 
-import com.example.sdlc.identity.IdentityProperties;
-import com.example.sdlc.identity.RequestIdentity;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
