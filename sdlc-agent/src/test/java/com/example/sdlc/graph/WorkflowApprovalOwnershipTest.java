@@ -5,6 +5,8 @@ import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.state.StateSnapshot;
 import com.example.sdlc.GlobalExceptionHandler;
+import com.example.sdlc.identity.IdentityProperties;
+import com.example.sdlc.identity.RequestIdentity;
 import com.example.sdlc.requirement.RequirementAnalysisService;
 import com.example.sdlc.workspace.WorkspaceRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,16 +44,18 @@ class WorkflowApprovalOwnershipTest {
     @Mock
     private OverAllState state;
 
-    private ApprovalAuthProperties props;
+    private IdentityProperties props;
     private ApprovalOwnership ownership;
+    private SessionOwnership sessionOwnership;
     private WorkflowApprovalController controller;
 
     @BeforeEach
     void setUp() {
-        props = new ApprovalAuthProperties();
+        props = new IdentityProperties();
         ownership = new ApprovalOwnership();
+        sessionOwnership = new SessionOwnership();
         controller = new WorkflowApprovalController(
-                graph, registry, analysisService, new ApprovalIdentity(props), ownership);
+                graph, registry, analysisService, new RequestIdentity(props), ownership, sessionOwnership);
     }
 
     @Test
@@ -81,6 +85,18 @@ class WorkflowApprovalOwnershipTest {
         assertThatThrownBy(() -> controller.start(specRequest("t-1"), "bob"))
                 .isInstanceOf(ForbiddenException.class);
         verify(graph, never()).invokeAndGetOutput(anyMap(), any(RunnableConfig.class));
+    }
+
+    @Test
+    void 他人用sessionId启动编码被拒绝且不读会话() throws Exception {
+        sessionOwnership.bind("s-alice", "alice");
+        WorkflowApprovalController.StartRequest req =
+                new WorkflowApprovalController.StartRequest("s-alice", null, null);
+
+        assertThatThrownBy(() -> controller.start(req, "bob"))
+                .isInstanceOf(ForbiddenException.class)
+                .hasMessageContaining("无权访问会话");
+        verifyNoInteractions(analysisService, graph);
     }
 
     @Test

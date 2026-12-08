@@ -4,6 +4,7 @@ import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
+import com.example.sdlc.identity.RequestIdentity;
 import com.example.sdlc.requirement.InterviewSession;
 import com.example.sdlc.requirement.RequirementAnalysisService;
 import com.example.sdlc.requirement.RequirementSpec;
@@ -40,8 +41,9 @@ public class WorkflowApprovalController {
     private final CompiledGraph graph;
     private final WorkspaceRegistry registry;
     private final RequirementAnalysisService analysisService;
-    private final ApprovalIdentity identity;
+    private final RequestIdentity identity;
     private final ApprovalOwnership ownership;
+    private final SessionOwnership sessionOwnership;
 
     /**
      * 中断索引。Graph 的 invoke 会把 InterruptionMetadata 作为输出返回，但不会在
@@ -53,22 +55,24 @@ public class WorkflowApprovalController {
     public WorkflowApprovalController(@Qualifier("requirementToCodeGraph") CompiledGraph graph,
                                       WorkspaceRegistry registry,
                                       RequirementAnalysisService analysisService,
-                                      ApprovalIdentity identity,
-                                      ApprovalOwnership ownership) {
+                                      RequestIdentity identity,
+                                      ApprovalOwnership ownership,
+                                      SessionOwnership sessionOwnership) {
         this.graph = graph;
         this.registry = registry;
         this.analysisService = analysisService;
         this.identity = identity;
         this.ownership = ownership;
+        this.sessionOwnership = sessionOwnership;
     }
 
     /** 启动一次带审批断点的新流程 */
     @PostMapping("/start")
     public Map<String, Object> start(@RequestBody StartRequest req,
-                                     @RequestHeader(value = ApprovalIdentity.HEADER, required = false) String userId)
+                                     @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId)
             throws Exception {
         String owner = identity.resolve(userId);
-        RequirementSpec spec = resolveSpec(req);
+        RequirementSpec spec = resolveSpec(req, owner);
         String threadId = (req.threadId() == null || req.threadId().isBlank())
                 ? "approval-" + UUID.randomUUID() : req.threadId();
         // 必须先绑定归属再跑图：threadId 冲突时不能覆盖他人检查点，也不能白烧模型调用
@@ -103,7 +107,7 @@ public class WorkflowApprovalController {
     /** 查询挂起中的审批；不返回图状态里的敏感信息 */
     @GetMapping("/{threadId}")
     public Map<String, Object> status(@PathVariable String threadId,
-                                      @RequestHeader(value = ApprovalIdentity.HEADER, required = false) String userId) {
+                                      @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId) {
         ownership.requireOwner(threadId, identity.resolve(userId));
         RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
         Pending waiting = pending.get(threadId);
@@ -124,7 +128,7 @@ public class WorkflowApprovalController {
     @PostMapping("/{threadId}/decide")
     public Map<String, Object> decide(@PathVariable String threadId,
                                       @RequestBody DecideRequest req,
-                                      @RequestHeader(value = ApprovalIdentity.HEADER, required = false) String userId)
+                                      @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId)
             throws Exception {
         // 归属校验必须在读取 pending 之前，否则越权者能借错误信息探测他人线程是否存在
         ownership.requireOwner(threadId, identity.resolve(userId));
@@ -187,8 +191,9 @@ public class WorkflowApprovalController {
         );
     }
 
-    private RequirementSpec resolveSpec(StartRequest req) {
+    private RequirementSpec resolveSpec(StartRequest req, String owner) {
         if (req.sessionId() != null && !req.sessionId().isBlank()) {
+            sessionOwnership.requireOwner(req.sessionId(), owner);
             InterviewSession session = analysisService.getSession(req.sessionId());
             if (session == null) {
                 throw new IllegalArgumentException("会话不存在: " + req.sessionId());

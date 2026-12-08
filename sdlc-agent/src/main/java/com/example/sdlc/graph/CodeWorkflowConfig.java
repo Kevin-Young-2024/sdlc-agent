@@ -6,7 +6,6 @@ import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -32,7 +31,6 @@ import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
  */
 @Configuration
 @ConditionalOnProperty(name = "app.agent.write.enabled", havingValue = "true")
-@EnableConfigurationProperties(ApprovalAuthProperties.class)
 public class CodeWorkflowConfig {
 
     /** 便捷重载：不需要自定义审批节点时使用，也兼容原有拓扑单测 */

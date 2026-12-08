@@ -1,16 +1,18 @@
 package com.example.sdlc.graph;
 
+import com.example.sdlc.identity.IdentityProperties;
+import com.example.sdlc.identity.RequestIdentity;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-class ApprovalIdentityTest {
+class RequestIdentityTest {
 
-    private ApprovalIdentity identity(boolean require) {
-        ApprovalAuthProperties props = new ApprovalAuthProperties();
+    private RequestIdentity identity(boolean require) {
+        IdentityProperties props = new IdentityProperties();
         props.setRequireIdentity(require);
-        return new ApprovalIdentity(props);
+        return new RequestIdentity(props);
     }
 
     @Test
@@ -47,8 +49,8 @@ class ApprovalIdentityTest {
 
     @Test
     void 匿名用户名可自定义() {
-        ApprovalAuthProperties props = new ApprovalAuthProperties();
+        IdentityProperties props = new IdentityProperties();
         props.setAnonymousUser("local-dev");
-        assertThat(new ApprovalIdentity(props).resolve(null)).isEqualTo("local-dev");
+        assertThat(new RequestIdentity(props).resolve(null)).isEqualTo("local-dev");
     }
 }

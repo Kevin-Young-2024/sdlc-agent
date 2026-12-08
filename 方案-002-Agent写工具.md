@@ -226,7 +226,11 @@ design → code → selfReview → [门禁] → approval → END
 
 一次性 token **不写进图状态**，只在 `decide` 的响应里返回。图内不放 git 能力这条原则不变。
 
-**threadId 归属绑定**：`start` 时把线程绑到请求头 `X-User-Id`（缺失时默认 `anonymous`），`status` / `decide` 在访问图状态前先校验归属，越权返回 403 且不泄漏 `workspaceId` / 变更集 / token。threadId 一经占用不可复用，防止读到 `MemorySaver` 里的旧检查点。生产环境应设 `AGENT_REQUIRE_IDENTITY=true`，并由可信网关覆盖客户端传入的同名头；服务若直接暴露在公网，客户端可自行伪造该头，归属校验只能防「猜到 threadId」，不能防身份伪造。
+**threadId 归属绑定**：`start` 时把线程绑到请求头 `X-User-Id`（缺失时默认 `anonymous`），`status` / `decide` 在访问图状态前先校验归属，越权返回 403 且不泄漏 `workspaceId` / 变更集 / token。threadId 一经占用不可复用，防止读到 `MemorySaver` 里的旧检查点。
+
+**sessionId 归属绑定**：`intake` 创建访谈时绑定 `X-User-Id`；`answer` / `snapshot` 及三个图入口（`/design/{id}`、`/implement/{id}`、带 sessionId 的审批 `start`）在读会话前校验归属。sessionId 由服务端 UUID 生成，客户端无法指定，绑定用于防猜到 UUID 后越权读取访谈内容或消费已通过的 Spec。身份解析 `RequestIdentity` 是全局组件，写工具关闭时访谈接口同样可用。
+
+生产环境应设 `AGENT_REQUIRE_IDENTITY=true`，并由可信网关覆盖客户端传入的同名头；服务若直接暴露在公网，客户端可自行伪造该头，归属校验只能防「猜到 ID」，不能防身份伪造。
 
 ---
 
@@ -352,7 +356,7 @@ export JAVA_HOME="/c/Program Files/Microsoft/jdk-21.0.13.103-hotspot"
 
 **一个实测坑**：`graph.invoke()` 中断时返回的是 `InterruptionMetadata` 输出，但 `getPendingInterruption(threadId)` 查不到。跨请求的挂起索引由 Controller 自己登记，不能依赖该 API；恢复仍用官方的 `updateState` + `withResume()`。
 
-**限制**：`MemorySaver` 是进程内的，应用重启后未决审批丢失；身份头 `X-User-Id` 必须由可信网关注入，否则客户端可伪造身份（详见第 9 节）。访谈会话 `sessionId` 尚未做归属绑定，当前只保护 `threadId`。
+**限制**：`MemorySaver` 与 `SessionOwnership` 都是进程内的，应用重启后未决审批丢失、会话归属映射清空；身份头 `X-User-Id` 必须由可信网关注入，否则客户端可伪造身份（详见第 9 节）。访谈会话本身也仍在内存里，重启后会话数据一并丢失。
 
 ### 待做
 
@@ -526,3 +530,20 @@ app.agent.write.auth:
 **未覆盖**：访谈会话 `sessionId` 尚未做归属绑定，当前只保护 `threadId`。`MemorySaver` 与归属映射同为进程内状态，重启后未决审批丢失。
 
 **测试**：新增 21 个用例——`ApprovalIdentityTest`(6)、`ApprovalOwnershipTest`(6)、`WorkflowApprovalOwnershipTest`(6，含越权不触碰图/检查点)、`ApprovalHttpSecurityTest`(3，真实 HTTP 层确认 header 解析与 403 无泄漏)。全套 163 个用例通过（158 执行 + 5 集成跳过）。
+
+---
+
+## 21. P7：sessionId 归属绑定（2026-12-08）
+
+**实现**：身份解析从写工具专属的 `ApprovalIdentity` 提升为全局 `RequestIdentity`（`com.example.sdlc.identity`），写工具关闭时访谈接口同样可用；`IdentityProperties` 保留历史前缀 `app.agent.write.auth`，配置无需迁移。
+
+| 组件 | 职责 |
+| --- | --- |
+| `RequestIdentity` | 全局解析 `X-User-Id`，缺失默认 anonymous，限长 128 |
+| `SessionOwnership` | `sessionId → owner` 进程内绑定，与 `ApprovalOwnership` 同构 |
+
+`intake` 在 `service.start()` 后绑定归属（身份先解析，避免强制模式下白烧模型调用）；`answer` / `snapshot` 以及 `/design/{id}`、`/implement/{id}`、带 sessionId 的审批 `start` 都在读会话前校验归属。sessionId 由服务端 UUID 生成，客户端无法指定，绑定用于防猜到 UUID 后越权读取访谈内容或消费已通过的 Spec。
+
+**顺带修了一个既有缺陷**：`GET /api/requirements/{sessionId}` 原先把 `InterviewSession` 直接交给 Jackson，但其 accessor 是 `id()` 形式而非 `getId()`，实际响应一直是 `{}`。Controller 现在显式组装 `id / round / status / spec / score / transcript` 字段。
+
+**测试**：新增 11 个用例——`SessionOwnershipTest`(5)、`RequirementControllerOwnershipTest`(5，HTTP 层越权 403 且不泄漏 transcript/spec)、`WorkflowApprovalOwnershipTest` 增加 sessionId 越权场景(1)；`ApprovalIdentityTest` 重命名为 `RequestIdentityTest`。全套 **174 个用例通过**（169 执行 + 5 集成跳过）。

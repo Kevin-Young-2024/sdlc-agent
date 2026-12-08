@@ -3,6 +3,7 @@ package com.example.sdlc.graph;
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
+import com.example.sdlc.identity.RequestIdentity;
 import com.example.sdlc.requirement.InterviewSession;
 import com.example.sdlc.requirement.RequirementAnalysisService;
 import com.example.sdlc.requirement.RequirementSpec;
@@ -25,16 +26,25 @@ public class WorkflowCodeController {
 
     private final CompiledGraph graph;
     private final RequirementAnalysisService analysisService;
+    private final RequestIdentity identity;
+    private final SessionOwnership sessionOwnership;
 
     public WorkflowCodeController(@Qualifier("requirementToCodeGraph") CompiledGraph graph,
-                                  RequirementAnalysisService analysisService) {
+                                  RequirementAnalysisService analysisService,
+                                  RequestIdentity identity,
+                                  SessionOwnership sessionOwnership) {
         this.graph = graph;
         this.analysisService = analysisService;
+        this.identity = identity;
+        this.sessionOwnership = sessionOwnership;
     }
 
     /** 从已通过需求门的访谈会话触发：需求 → 设计 → 编码 → 自审 */
     @PostMapping("/implement/{sessionId}")
-    public Object implement(@PathVariable String sessionId) throws Exception {
+    public Object implement(@PathVariable String sessionId,
+                            @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId)
+            throws Exception {
+        sessionOwnership.requireOwner(sessionId, identity.resolve(userId));
         InterviewSession session = analysisService.getSession(sessionId);
         if (session == null) {
             throw new IllegalArgumentException("会话不存在: " + sessionId);
