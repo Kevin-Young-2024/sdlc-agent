@@ -390,3 +390,23 @@ AGENT_WRITE_ENABLED=true AGENT_PUSH_ENABLED=true AGENT_PR_ENABLED=true bash run-
 **已知限制**：`ensureRepository()` 用 `auto_init=true` 建私有仓库，远程 `main` 只有初始 README；而本地 worktree 基于 `feature/agent-write-tools`（`base-branch: HEAD`）。此时 PR 到 `main` 会把整个项目显示成新增。要拿到干净的增量 diff：先把本地 base 分支推到远程，再把 `GITHUB_PR_BASE` 改成该分支名。
 
 **已有仓库的替代做法**：给主仓库配 `git remote add origin https://github.com/<owner>/<repo>.git`，`resolveRepo()` 会优先从 remote url 解析 owner/repo，此时 `GITHUB_REPO` / `GITHUB_OWNER` 可以不填。
+
+---
+
+## 17. 端到端验证结果（2026-12-08）
+
+仓库：https://github.com/Kevin-Young-2024/sdlc-agent （Private，空仓库起步）
+PR：https://github.com/Kevin-Young-2024/sdlc-agent/pull/1
+
+| 步骤 | 结果 |
+| --- | --- |
+| 配 remote + 推 `main` / `feature/agent-write-tools` | 成功，两分支同点 `ccdcbcc` |
+| 建沙箱 + 模型写 `README.md` | 1 文件 +22 行，主仓库 `git status` 全程为空 |
+| 冻结 + 审批（diffHash 绑定） | 通过 |
+| commit | `6f0946d` |
+| push | 成功，远程分支 `ai/ws-1e0de5ec37ba` |
+| PR | #1，head → main，1 commit / 1 文件 / +22 -0 |
+
+**关键发现**：本机 Windows Git 凭证管理器已登录 GitHub，HTTPS push 不需要 `GITHUB_TOKEN`；token 只在 REST API（建 PR、查 PR）时必需。
+
+**验证占位拦截**：token 仍为 `REPLACE_ME` 时调用建 PR，返回 HTTP 400「GITHUB_TOKEN 仍是模板占位符」，错误可操作，不会误报成仓库配置问题。
