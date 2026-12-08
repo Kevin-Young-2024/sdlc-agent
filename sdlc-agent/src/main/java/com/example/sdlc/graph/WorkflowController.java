@@ -5,6 +5,7 @@ import com.alibaba.cloud.ai.graph.OverAllState;
 import com.example.sdlc.requirement.InterviewSession;
 import com.example.sdlc.requirement.RequirementAnalysisService;
 import com.example.sdlc.requirement.RequirementSpec;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
@@ -17,7 +18,7 @@ public class WorkflowController {
     private final CompiledGraph graph;
     private final RequirementAnalysisService analysisService;
 
-    public WorkflowController(CompiledGraph requirementToDesignGraph,
+    public WorkflowController(@Qualifier("requirementToDesignGraph") CompiledGraph requirementToDesignGraph,
                               RequirementAnalysisService analysisService) {
         this.graph = requirementToDesignGraph;
         this.analysisService = analysisService;

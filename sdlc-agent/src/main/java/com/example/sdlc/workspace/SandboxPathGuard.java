@@ -115,6 +115,29 @@ public class SandboxPathGuard {
         }
     }
 
+    /** 自审阶段复用：判断变更路径是否命中禁写规则，只判定不抛异常 */
+    public static boolean isForbiddenPath(String relativePath) {
+        if (relativePath == null || relativePath.isBlank()) {
+            return false;
+        }
+        String lower = relativePath.replace('\\', '/').toLowerCase(Locale.ROOT);
+        for (String prefix : FORBIDDEN_PREFIXES) {
+            if (lower.startsWith(prefix) || lower.contains("/" + prefix)) {
+                return true;
+            }
+        }
+        String fileName = lower.substring(lower.lastIndexOf('/') + 1);
+        return FORBIDDEN_FILES.contains(fileName);
+    }
+
+    /** 自审阶段复用：扫描文本中是否疑似包含凭据 */
+    public static boolean containsSecret(String content) {
+        if (content == null) {
+            return false;
+        }
+        return SECRET_PATTERNS.stream().anyMatch(p -> p.matcher(content).find());
+    }
+
     private static String extensionOf(String fileName) {
         int dot = fileName.lastIndexOf('.');
         return dot > 0 ? fileName.substring(dot) : "";

@@ -1,0 +1,52 @@
+package com.example.sdlc.graph;
+
+import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.cloud.ai.graph.action.NodeAction;
+import com.example.sdlc.design.DesignSpec;
+import com.example.sdlc.workspace.CodeService;
+import com.example.sdlc.workspace.ManagedWorkspace;
+import com.example.sdlc.workspace.WorkspaceRegistry;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Component;
+
+import java.util.Map;
+
+/**
+ * 编码节点：设计门通过后，在隔离沙箱里按设计方案落地代码。
+ *
+ * 自审回流时复用同一个 workspaceId——重开沙箱会丢掉上一轮已改好的部分，
+ * 反馈也就无从"修正"，只能整段重写。
+ */
+@Component
+@ConditionalOnProperty(name = "app.agent.write.enabled", havingValue = "true")
+public class CodeNode implements NodeAction {
+
+    private final CodeService codeService;
+    private final WorkspaceRegistry registry;
+
+    public CodeNode(CodeService codeService, WorkspaceRegistry registry) {
+        this.codeService = codeService;
+        this.registry = registry;
+    }
+
+    @Override
+    public Map<String, Object> apply(OverAllState state) throws Exception {
+        DesignSpec design = (DesignSpec) state.value("design")
+                .orElseThrow(() -> new IllegalStateException("状态中缺少 design"));
+
+        String existingId = state.value("workspaceId", String.class).orElse("");
+        ManagedWorkspace ws = existingId.isBlank() ? registry.create() : registry.get(existingId);
+
+        String feedback = state.value("reviewFeedback", String.class).orElse("");
+        CodeService.CodeResult result =
+                codeService.implementIn(ws, codeService.taskFromDesign(design, feedback));
+
+        return Map.of(
+                "workspaceId", result.workspaceId(),
+                "codeResult", result,
+                "changes", result.changes(),
+                // 反馈已被本轮消费，清空避免影响下一轮自审
+                "reviewFeedback", ""
+        );
+    }
+}

@@ -205,11 +205,15 @@ app:
 design → code → selfReview → [门禁] → END（PENDING，等人工审批）
 ```
 
-- `code` 节点：输入 `DesignSpec`，跑「模型 + 4 个写工具」的循环，输出 `workspaceId`
-- `selfReview` 节点：用只读工具看 diff 做对抗式自审（复用设计阶段模式），输出问题清单
-- 门禁不通过 → 回到 `code` 继续改同一沙箱（不新建，避免变更集碎片化）
+- `code` 节点：输入 `DesignSpec`，跑「模型 + 4 个写工具」的循环，输出 `workspaceId` / `changes`
+- `selfReview` 节点：**确定性**检查变更集——是否为空、是否碰禁写路径、diff 是否疑似含凭据、diff 是否被截断。不交给模型自评
+- 门禁不通过 → 回到 `code` 继续改**同一沙箱**（靠 `workspaceId` 复用，避免变更集碎片化），上一轮问题通过 `reviewFeedback` 注入指令；最多重试一轮，仍失败则转人工，防止 `code ↔ selfReview` 无限循环烧 token
 
-**审批不进图**。Graph `invoke` 是同步的，人工审批是异步的。一期用「图外审批」：图跑到 `END` 返回 `ChangeSet`，人审批走 REST。二期若需图内断点续跑，再引入 `MemorySaver` + `interrupt`，属额外改造。
+**双图设计**：`requirementToDesignGraph` 保持原行为；`requirementToCodeGraph` 仅在写工具开启时注册。原因是 `CodeService` / `WorkspaceRegistry` 都受 `app.agent.write.enabled` 控制——若直接把 `CodeNode` 注入原图，默认配置下连设计流程都启动不了。
+
+**审批不进图**。Graph `invoke` 是同步的，人工审批是异步的。图跑到 `END` 时返回 `workspaceId` + 变更集，人审批走 `/api/agent/workspaces/{id}/submit|approve|commit|push|pull-request`。二期若需图内断点续跑，再引入 `MemorySaver` + `interrupt`，属额外改造。
+
+新增 REST 入口：`POST /api/workflow/implement/{sessionId}` 与 `/api/workflow/implement/from-spec`，同样受写工具开关控制。
 
 ---
 
@@ -311,9 +315,22 @@ export JAVA_HOME="/c/Program Files/Microsoft/jdk-21.0.13.103-hotspot"
 - **中文路径可用**：在当前 `D:\公司\code\全流程开发系统` 上实测 `git worktree add` 正常，沙箱内新建的文件只出现在沙箱里，主仓库不受影响。
 - **`data/` 需要忽略**：沙箱目录放在项目内 `./data/workspaces`，会被主仓库识别为未跟踪目录。`.gitignore` 已补 `data/`（同时解决 H2 数据库文件被 git 看到的问题）。
 
-### 待做（P3）
+### 已完成（P3：Graph 接入）
 
-Graph 的 `code` 节点与 `selfReview` 节点尚未接入，当前通过 `POST /api/agent/workspaces/{id}/implement` 触发编码。
+| 组件 | 职责 |
+| --- | --- |
+| `CodeNode` | 设计通过后编码；自审回流时复用同一 `workspaceId` 并注入 `reviewFeedback` |
+| `SelfReviewNode` | 确定性审查变更集，判定通过/回流/转人工，最多重试一轮 |
+| `CodeWorkflowConfig` | 全流程图 `requirementToCodeGraph`，仅在写工具开启时注册 |
+| `WorkflowCodeController` | `/api/workflow/implement/{sessionId}` 等入口，同样受开关控制 |
+
+公共前半段抽到 `SdlcWorkflowConfig.keyStrategies()` / `addFrontHalf()`，两张图复用；原图拓扑与行为不变。
+
+测试：`SelfReviewNodeTest`(7)、`CodeNodeTest`(3)、`CodeWorkflowGraphTest`(3)，覆盖正常通过、空变更、禁写路径、凭据扫描、diff 截断、回流重试与上限转人工。
+
+### 待做
+
+无明确待做项。可选增强：图内断点续跑（`MemorySaver` + `interrupt`）、`verifyBuild` 白名单编译校验。
 
 ---
 
@@ -410,3 +427,23 @@ PR：https://github.com/Kevin-Young-2024/sdlc-agent/pull/1
 **关键发现**：本机 Windows Git 凭证管理器已登录 GitHub，HTTPS push 不需要 `GITHUB_TOKEN`；token 只在 REST API（建 PR、查 PR）时必需。
 
 **验证占位拦截**：token 仍为 `REPLACE_ME` 时调用建 PR，返回 HTTP 400「GITHUB_TOKEN 仍是模板占位符」，错误可操作，不会误报成仓库配置问题。
+
+---
+
+## 18. P3 全流程图端到端验证（2026-12-08）
+
+用 `POST /api/workflow/implement/from-spec` 跑真实全流程（需求打分 → 设计 → 编码 → 自审）：
+
+```
+total=92, passed=true
+workspaceId=ws-5bbdb2f511ad
+reviewPassed=true, reviewRound=1, reviewEscalated=false, reviewIssues=[]
+changes.files=[README.md]
+needHumanReview=true   // 设计自审提示的人工确认项，仅作信息，不阻断
+```
+
+测试沙箱已通过 `DELETE /api/agent/workspaces/{id}` 丢弃，主仓库工作区无残留。
+
+**一个环境坑**：首次调用在 DesignNode 的模型请求处报 `OpenAIInvalidDataException: Error reading response`，根因是 `okhttp3 ... StreamResetException: stream was reset: CANCEL`——代理的 HTTP/2 抖动，不是图逻辑问题；原样重试即成功。排查时先看堆栈根因，不要急着改 Graph。
+
+**测试**：全套 128 个用例通过（123 执行 + 5 集成跳过），比接入前多 13 个。另外带 `AGENT_WRITE_ENABLED=true` 实际启动过应用，确认两张 `CompiledGraph` bean 的 `@Qualifier` 注入无歧义。

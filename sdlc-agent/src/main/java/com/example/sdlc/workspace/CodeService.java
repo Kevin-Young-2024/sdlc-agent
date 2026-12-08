@@ -45,7 +45,20 @@ public class CodeService {
     /** 新建沙箱并执行设计方案的完整实现 */
     public CodeResult implement(DesignSpec design) {
         ManagedWorkspace ws = registry.create();
-        return implementIn(ws, buildTaskFromDesign(design));
+        return implementIn(ws, taskFromDesign(design, null));
+    }
+
+    /**
+     * 把设计方案转成给模型的实施指令。Graph 的自审回流会把上一轮问题通过 feedback 传回来，
+     * 让模型在**同一个沙箱**里修正，而不是重新开一个工作区。
+     */
+    public String taskFromDesign(DesignSpec design, String feedback) {
+        String task = buildTaskFromDesign(design);
+        if (feedback == null || feedback.isBlank()) {
+            return task;
+        }
+        return task + "\n## 上一轮自审发现的问题（必须修正）\n" + feedback
+                + "\n请只针对这些问题改动，不要重写已经正确的部分。\n";
     }
 
     /** 在已有沙箱内按自然语言指令继续修改 */

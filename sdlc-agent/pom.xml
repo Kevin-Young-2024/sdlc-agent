@@ -129,6 +129,8 @@
                 <artifactId>maven-compiler-plugin</artifactId>
                 <configuration>
                     <encoding>UTF-8</encoding>
+                    <!-- 多个 CompiledGraph bean 时按参数名注入；显式声明不依赖父 pom 默认值 -->
+                    <parameters>true</parameters>
                 </configuration>
             </plugin>
         </plugins>

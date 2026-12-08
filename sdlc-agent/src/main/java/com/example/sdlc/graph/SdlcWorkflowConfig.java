@@ -15,7 +15,7 @@ import static com.alibaba.cloud.ai.graph.action.AsyncEdgeAction.edge_async;
 import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
 
 /**
- * 需求 → 设计流程编排。
+ * 需求 → 设计流程编排（写工具关闭时使用的原图，行为保持不变）。
  *
  * 图结构：
  *   START → score → [门禁条件边]
@@ -25,17 +25,15 @@ import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
  *
  * 访谈阶段（多轮人机交互）不在此图内，它在 RequirementAnalysisService 中完成。
  * 本图的输入是访谈固化的 RequirementSpec。
+ *
+ * 写工具开启时，CodeWorkflowConfig 另外注册一张全流程图，复用这里的公共前半段。
  */
 @Configuration
 public class SdlcWorkflowConfig {
 
-    @Bean
-    public CompiledGraph requirementToDesignGraph(
-            ScoreNode scoreNode,
-            DesignNode designNode,
-            RefineNode refineNode) throws Exception {
-
-        KeyStrategyFactory keyStrategyFactory = () -> {
+    /** 两张图共用的状态键。新增键只影响写入，不改动原图拓扑 */
+    static KeyStrategyFactory keyStrategies() {
+        return () -> {
             HashMap<String, KeyStrategy> strategies = new HashMap<>();
             strategies.put("spec", new ReplaceStrategy());
             strategies.put("score", new ReplaceStrategy());
@@ -46,11 +44,21 @@ public class SdlcWorkflowConfig {
             strategies.put("escalated", new ReplaceStrategy());
             strategies.put("feedback", new ReplaceStrategy());
             strategies.put("needHumanReview", new ReplaceStrategy());
+            strategies.put("workspaceId", new ReplaceStrategy());
+            strategies.put("codeResult", new ReplaceStrategy());
+            strategies.put("changes", new ReplaceStrategy());
+            strategies.put("reviewPassed", new ReplaceStrategy());
+            strategies.put("reviewRound", new ReplaceStrategy());
+            strategies.put("reviewEscalated", new ReplaceStrategy());
+            strategies.put("reviewFeedback", new ReplaceStrategy());
+            strategies.put("reviewIssues", new ReplaceStrategy());
             return strategies;
         };
+    }
 
-        StateGraph graph = new StateGraph(keyStrategyFactory);
-
+    /** 公共前半段：START → score → 门禁 → design（design 的出口由各图自己接） */
+    static void addFrontHalf(StateGraph graph, ScoreNode scoreNode, DesignNode designNode,
+                             RefineNode refineNode) throws Exception {
         graph.addNode("score", node_async(scoreNode));
         graph.addNode("refine", node_async(refineNode));
         graph.addNode("design", node_async(designNode));
@@ -75,6 +83,16 @@ public class SdlcWorkflowConfig {
 
         // 回炉后重新打分（补需求由人完成，图只重新评估）
         graph.addEdge("refine", "score");
+    }
+
+    @Bean
+    public CompiledGraph requirementToDesignGraph(
+            ScoreNode scoreNode,
+            DesignNode designNode,
+            RefineNode refineNode) throws Exception {
+
+        StateGraph graph = new StateGraph(keyStrategies());
+        addFrontHalf(graph, scoreNode, designNode, refineNode);
         graph.addEdge("design", StateGraph.END);
 
         return graph.compile(CompileConfig.builder().build());
