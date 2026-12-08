@@ -120,10 +120,10 @@ public class DeliveryService {
                 ws.sandbox().branch(), props.getGit().getPrBaseBranch(), prTitle, prBody);
     }
 
-    /** GitHub 凭证走 git config 环境变量注入，不写进 remote url */
+    /** GitHub 凭证走 git config 环境变量注入，不写进 remote url；占位 token 不注入 */
     private Map<String, String> credentialEnv() {
-        String token = System.getenv(props.getGit().getTokenEnv());
-        if (token == null || token.isBlank()) {
+        String token = github.usableToken();
+        if (token == null) {
             return Map.of();
         }
         return Map.of(

@@ -287,9 +287,10 @@ design → code → selfReview → [门禁] → END（PENDING，等人工审批�
 | `WorkspaceRegistry` | 沙箱注册表 + 启动清理孤儿 worktree + 关闭时清理 |
 | `ChangeSet` / `FileChange` | 变更集与逐文件摘要 |
 | `DeliveryService` | 冻结 → 审批 → commit → push → PR |
-| `GitHubClient` | 仓库自建、PR 创建；token 只从环境变量读 |
+| `GitHubClient` | 仓库自建、PR 创建；token 只从环境变量读，占位符视为未配置 |
 | `CodeService` | 模型 + 写工具的 ReAct 循环，变更集自动采集 |
 | `AgentWriteController` | 9 个端点，`enabled=false` 时整类不注册 |
+| `.env.example` / `.env.local` | 可提交的配置模板 / 本机密钥文件；P4 两项按常见做法预填一版 |
 
 ### 测试
 
@@ -318,15 +319,15 @@ Graph 的 `code` 节点与 `selfReview` 节点尚未接入，当前通过 `POST 
 
 ## 15. 验证方式
 
-DeepSeek 配置已写入 Windows **用户级环境变量**；由于 Windows 新进程不会立即继承 `setx` 后的值，另备了 `sdlc-agent/.env.local`（被 `.gitignore` 忽略）+ `run-local.sh`，让变量无需重开终端即可生效。
+DeepSeek 配置已写入 Windows **用户级环境变量**；由于 Windows 新进程不会立即继承 `setx` 后的值，另备了 `sdlc-agent/.env.local`（被 `.gitignore` 忽略，模板为同目录 `.env.example`）+ `run-local.sh`，让变量无需重开终端即可生效。P4 的 token 与仓库名也在其中按常见做法预填了一版，详见第 16 节。
 
 ```bash
-# 校验：JDK 21、DeepSeek 三项、写工具默认关
+# 校验：JDK 21、DeepSeek 三项、写工具默认关、P4 就绪度
 bash run-local.sh --check
 
 # 启动；需要写工具时临时打开，不改动任何默认值
 AGENT_WRITE_ENABLED=true bash run-local.sh
-# P4 验证再加：AGENT_PUSH_ENABLED=true AGENT_PR_ENABLED=true GITHUB_TOKEN=... GITHUB_REPO=...
+# P4 端到端：AGENT_WRITE_ENABLED=true AGENT_PUSH_ENABLED=true AGENT_PR_ENABLED=true bash run-local.sh
 
 # 1. 建沙箱
 curl -X POST localhost:18080/api/agent/workspaces
@@ -359,3 +360,33 @@ curl -X DELETE localhost:18080/api/agent/workspaces/ws-xxxx
 ```
 
 全程 `git status` 在主仓库应当始终保持干净。
+
+---
+
+## 16. P4 默认配置（预填一版）
+
+`GITHUB_TOKEN` 与仓库名按常见做法预填。模板 `sdlc-agent/.env.example` 可提交，本机 `sdlc-agent/.env.local` 被忽略（`git check-ignore` 已验证）。
+
+| 项 | 预填值 | 理由 |
+| --- | --- | --- |
+| `GITHUB_REPO` | `sdlc-agent` | 仓库名取项目名，与 `spring.application.name` 一致 |
+| `GITHUB_OWNER` | 空 | owner 由 token 调 `/user` 自动解析，不用手填，也不会填错 |
+| `GITHUB_PR_BASE` | `main` | PR 默认目标集成分支 |
+| `GITHUB_TOKEN` | `REPLACE_ME` | 凭证不能编造；这是占位符，必须替换 |
+| `AGENT_PUSH_ENABLED` / `AGENT_PR_ENABLED` | 不写进文件，保持 `false` | 遵守「默认关」，需要时临时 `export` |
+
+`GitHubClient.isPlaceholderToken()` 把 `REPLACE_ME`、`your-token`、`${...}`、`ghp_xxx` 等视为未配置：`configured()` 返回 false、`send()` 快速失败并提示替换、push 侧不会把假 token 注入 git 凭证。
+
+这一点不只是洁癖：不识别占位符时，`configured()` 会返回 true，随后拿假凭证请求 `/user` 拿到 401，最终报出「无法确定 GitHub 仓库」——把「token 没换」误诊成「仓库名没配」，排查方向完全跑偏。
+
+**替换 token 后才会真正执行 P4。** 推荐细粒度 token，最小权限：`Contents(read+write)`、`Pull requests(read+write)`、`Metadata(read)`。不要写进 `application.yml`、不要提交、不要贴进聊天记录。
+
+```bash
+# 一次性：把 .env.local 里的 REPLACE_ME 换成真实 token
+# 临时打开全部开关（不改动任何默认值）
+AGENT_WRITE_ENABLED=true AGENT_PUSH_ENABLED=true AGENT_PR_ENABLED=true bash run-local.sh
+```
+
+**已知限制**：`ensureRepository()` 用 `auto_init=true` 建私有仓库，远程 `main` 只有初始 README；而本地 worktree 基于 `feature/agent-write-tools`（`base-branch: HEAD`）。此时 PR 到 `main` 会把整个项目显示成新增。要拿到干净的增量 diff：先把本地 base 分支推到远程，再把 `GITHUB_PR_BASE` 改成该分支名。
+
+**已有仓库的替代做法**：给主仓库配 `git remote add origin https://github.com/<owner>/<repo>.git`，`resolveRepo()` 会优先从 remote url 解析 owner/repo，此时 `GITHUB_REPO` / `GITHUB_OWNER` 可以不填。

@@ -33,6 +33,23 @@ public class GitHubClient {
     private static final String API = "https://api.github.com";
     private static final Pattern OWNER_REPO = Pattern.compile("github\\.com[:/]([^/]+)/([^/.]+)");
 
+    /**
+     * 模板占位符。.env.example / .env.local 里预填的假 token 必须视为未配置，
+     * 否则 configured() 会返回 true，进而拿假凭证打 /user 得到 401，
+     * 报出「无法确定 GitHub 仓库」这种误导性错误。
+     */
+    private static final Pattern PLACEHOLDER_TOKEN = Pattern.compile(
+            "(?i)^(replace[-_]?me|your[-_]?(github[-_]?)?token|changeme|change[-_]?me|"
+                    + "xxx+|placeholder|todo|<[^>]+>|\\$\\{[^}]+\\}|"
+                    + "ghp_(xxx+|0+|example)|github_pat_(xxx+|0+|example))$");
+
+    /** 包可见，便于单测覆盖各类占位写法 */
+    static boolean isPlaceholderToken(String raw) {
+        if (raw == null) return true;
+        String t = raw.trim();
+        return t.isEmpty() || PLACEHOLDER_TOKEN.matcher(t).matches();
+    }
+
     private final WriteProperties props;
     private final JsonMapper jsonMapper;
     private final Path mainRepo;
@@ -187,8 +204,28 @@ public class GitHubClient {
     }
 
     private String token() {
+        return usableToken();
+    }
+
+    /** 可用的 token：未设置、空白或仍是模板占位符时返回 null */
+    public String usableToken() {
         String v = System.getenv(props.getGit().getTokenEnv());
-        return v == null ? null : v.trim();
+        return isPlaceholderToken(v) ? null : v.trim();
+    }
+
+    /** 请求前取 token，区分「没设」和「还是占位符」，给出可操作的报错 */
+    private String requireToken() {
+        String v = System.getenv(props.getGit().getTokenEnv());
+        if (v == null || v.trim().isEmpty()) {
+            throw WorkspaceException.rejected(
+                    "未找到 GitHub token：请设置环境变量 " + props.getGit().getTokenEnv());
+        }
+        if (isPlaceholderToken(v)) {
+            throw WorkspaceException.rejected(
+                    props.getGit().getTokenEnv() + " 仍是模板占位符（" + v.trim()
+                            + "），请替换成真实 token 后再试；见 sdlc-agent/.env.example");
+        }
+        return v.trim();
     }
 
     private HttpRequest.BodyPublisher body(Object payload) {
@@ -196,11 +233,7 @@ public class GitHubClient {
     }
 
     private HttpResponse<String> send(HttpRequest.Builder builder) {
-        String token = token();
-        if (token == null || token.isBlank()) {
-            throw WorkspaceException.rejected(
-                    "未找到 GitHub token：请设置环境变量 " + props.getGit().getTokenEnv());
-        }
+        String token = requireToken();
         HttpRequest request = builder
                 .header("Authorization", "Bearer " + token)
                 .header("Accept", "application/vnd.github+json")
