@@ -42,9 +42,10 @@ public class WorkflowController {
     public Object runDesign(@PathVariable String sessionId,
                             @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId,
                             @RequestHeader(value = IdentitySignatureVerifier.TIMESTAMP_HEADER, required = false) String timestamp,
-                            @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature)
+                            @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature,
+                            @RequestHeader(value = IdentitySignatureVerifier.KID_HEADER, required = false) String kid)
             throws Exception {
-        String owner = IdentityHeaders.of(userId, timestamp, signature).resolve(identity);
+        String owner = IdentityHeaders.of(userId, timestamp, signature, kid).resolve(identity);
         sessionOwnership.requireOwner(sessionId, owner);
         InterviewSession session = analysisService.getSession(sessionId, owner);
         if (session.status() != InterviewSession.Status.PASSED) {

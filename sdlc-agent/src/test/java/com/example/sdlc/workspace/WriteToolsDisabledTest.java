@@ -74,12 +74,18 @@ class WriteToolsDisabledTest {
 
     @Configuration
     @EnableConfigurationProperties(WriteProperties.class)
-    @Import({WorkspaceRegistry.class, DeliveryService.class, GitHubClient.class,
+    @Import({WorkspaceGovernanceConfig.class, DeliveryService.class, GitHubClient.class,
             AgentWriteController.class})
     static class TestConfig {
         @Bean
         JsonMapper jsonMapper() {
             return JsonMapper.builder().build();
+        }
+
+        /** 租约依赖 JdbcTemplate：这里给一个不落库的替身，只关心 bean 装配是否成立 */
+        @Bean
+        WorkflowLease workflowLease() {
+            return org.mockito.Mockito.mock(WorkflowLease.class);
         }
     }
 }

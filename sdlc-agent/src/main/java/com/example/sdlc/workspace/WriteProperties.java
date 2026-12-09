@@ -36,6 +36,22 @@ public class WriteProperties {
     /** 允许写入的扩展名白名单，空表示用内置默认值 */
     private List<String> allowedExtensions = List.of();
 
+    /**
+     * 僵尸审批清理间隔（毫秒）。由 ApprovalSweeper 的 @Scheduled 直接读取。
+     * 原先只在启动时扫一次，长跑实例等于从不清理。
+     */
+    private long approvalSweepIntervalMs = 300_000;
+
+    /** 首次清理延迟（毫秒），错开启动阶段的其他初始化 */
+    private long approvalSweepInitialDelayMs = 60_000;
+
+    /**
+     * 沙箱孤儿目录的"静默期"（分钟）：目录最后修改时间早于该窗口，
+     * 且没有任何活跃引用（内存注册表、待审批断点）时才回收。
+     * 原先是固定 7 天，异常中断的目录最长会残留一周。
+     */
+    private int workspaceOrphanGraceMinutes = 120;
+
     private Git git = new Git();
 
     public static class Git {
@@ -102,6 +118,12 @@ public class WriteProperties {
     public void setMaxFileBytes(int maxFileBytes) { this.maxFileBytes = maxFileBytes; }
     public List<String> getAllowedExtensions() { return allowedExtensions; }
     public void setAllowedExtensions(List<String> allowedExtensions) { this.allowedExtensions = allowedExtensions; }
+    public long getApprovalSweepIntervalMs() { return approvalSweepIntervalMs; }
+    public void setApprovalSweepIntervalMs(long approvalSweepIntervalMs) { this.approvalSweepIntervalMs = approvalSweepIntervalMs; }
+    public long getApprovalSweepInitialDelayMs() { return approvalSweepInitialDelayMs; }
+    public void setApprovalSweepInitialDelayMs(long approvalSweepInitialDelayMs) { this.approvalSweepInitialDelayMs = approvalSweepInitialDelayMs; }
+    public int getWorkspaceOrphanGraceMinutes() { return workspaceOrphanGraceMinutes; }
+    public void setWorkspaceOrphanGraceMinutes(int workspaceOrphanGraceMinutes) { this.workspaceOrphanGraceMinutes = workspaceOrphanGraceMinutes; }
     public Git getGit() { return git; }
     public void setGit(Git git) { this.git = git; }
 }

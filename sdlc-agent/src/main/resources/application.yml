@@ -72,6 +72,11 @@ app:
     write:
       enabled: ${AGENT_WRITE_ENABLED:false}
       workspace-dir: ${AGENT_WORKSPACE_DIR:./data/workspaces}
+      # 僵尸审批断点的周期回收（毫秒）。只在启动时扫一次的话，长跑实例等于从不清理
+      approval-sweep-interval-ms: ${AGENT_APPROVAL_SWEEP_INTERVAL_MS:300000}
+      approval-sweep-initial-delay-ms: ${AGENT_APPROVAL_SWEEP_INITIAL_DELAY_MS:60000}
+      # 沙箱孤儿目录静默期（分钟）：同时满足「无活跃引用」且「超过该窗口未触碰」才回收
+      workspace-orphan-grace-minutes: ${AGENT_WORKSPACE_ORPHAN_GRACE_MINUTES:120}
       max-files-per-session: ${AGENT_MAX_FILES:20}
       max-lines-per-file: ${AGENT_MAX_LINES_PER_FILE:2000}
       max-diff-lines: ${AGENT_MAX_DIFF_LINES:5000}
@@ -87,6 +92,12 @@ app:
         signature-required: ${AGENT_REQUIRE_SIGNATURE:true}
         signing-secret-env: ${AGENT_SIGNING_SECRET_ENV:IDENTITY_SIGNING_SECRET}
         signature-tolerance: ${AGENT_SIGNATURE_TOLERANCE:5m}
+        # 密钥轮换：signing-keys 形如「k2=新密钥,k1=旧密钥」，多个用逗号分隔；
+        # 值写成 ENV:变量名 则从环境变量读整串（推荐，密钥不进配置文件）。
+        # current-kid 是用于签发的密钥，切换顺序：①服务先同时认新旧 → ②网关改用新 kid 签 → ③删旧密钥。
+        # 两个都留空即走单密钥模式（signing-secret-env），与未升级的网关完全兼容。
+        signing-keys: ${AGENT_SIGNING_KEYS:}
+        current-kid: ${AGENT_CURRENT_KID:}
         # 仅裸请求头模式生效：缺失身份头时落为匿名，或强制要求
         require-identity: ${AGENT_REQUIRE_IDENTITY:false}
         anonymous-user: ${AGENT_ANONYMOUS_USER:anonymous}

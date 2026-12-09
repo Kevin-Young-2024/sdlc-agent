@@ -1,6 +1,7 @@
 package com.example.sdlc;
 
 import com.example.sdlc.identity.ForbiddenException;
+import com.example.sdlc.workspace.LeaseConflictException;
 import com.example.sdlc.workspace.WorkspaceException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -34,5 +35,15 @@ public class GlobalExceptionHandler {
     public ResponseEntity<?> workspace(WorkspaceException e) {
         HttpStatus status = e.isClientError() ? HttpStatus.BAD_REQUEST : HttpStatus.INTERNAL_SERVER_ERROR;
         return ResponseEntity.status(status).body(Map.of("error", e.getMessage()));
+    }
+
+    /**
+     * 并发推进被租约挡住：409 而不是 400。
+     * 请求本身没问题（身份、参数都合法），只是同一线程已有一次决策在跑——
+     * 用 400 会让客户端以为要改参数，用 409 才知道该稍后重试。
+     */
+    @ExceptionHandler(LeaseConflictException.class)
+    public ResponseEntity<?> leaseConflict(LeaseConflictException e) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", e.getMessage()));
     }
 }

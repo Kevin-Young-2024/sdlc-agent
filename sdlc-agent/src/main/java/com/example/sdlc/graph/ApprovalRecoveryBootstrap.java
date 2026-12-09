@@ -1,6 +1,5 @@
 package com.example.sdlc.graph;
 
-import com.example.sdlc.workspace.WriteProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
@@ -19,7 +18,8 @@ import java.time.Instant;
  * 不恢复的话，重启后 {@code requireOwner} 会 fail-closed 拒绝所有人——
  * 断点存了却谁也恢复不了，等于白存。
  *
- * 同时清理超过审批有效期仍未决策的僵尸记录（进程被杀、没人处理）。
+ * 责任边界：这里**只恢复，不清理**。僵尸断点由 {@link ApprovalSweeper} 定时回收，
+ * 这样长跑实例与刚启动的实例走同一条清理路径，不会出现"重启才清、不重启就不清"的两套行为。
  */
 @Component
 @Order(20)
@@ -30,27 +30,27 @@ public class ApprovalRecoveryBootstrap implements ApplicationRunner {
 
     private final ApprovalThreadRepository repository;
     private final ApprovalOwnership ownership;
-    private final WriteProperties props;
+    private final ApprovalSweeper sweeper;
 
     public ApprovalRecoveryBootstrap(ApprovalThreadRepository repository,
                                      ApprovalOwnership ownership,
-                                     WriteProperties props) {
+                                     ApprovalSweeper sweeper) {
         this.repository = repository;
         this.ownership = ownership;
-        this.props = props;
+        this.sweeper = sweeper;
     }
 
     @Override
     public void run(ApplicationArguments args) {
         try {
-            Duration ttl = props.getGit().getApprovalTtlMinutes() == 0
-                    ? Duration.ofMinutes(30)
-                    : Duration.ofMinutes(props.getGit().getApprovalTtlMinutes());
+            Duration ttl = sweeper.ttl();
             Instant now = Instant.now();
 
-            int stale = repository.deleteOlderThan(now.minus(ttl));
-            if (stale > 0) {
-                log.info("清理超过审批有效期({})的僵尸断点 {} 个", ttl, stale);
+            // 先扫一遍僵尸：被清掉的断点不该再绑回到内存里
+            try {
+                sweeper.sweepNow();
+            } catch (RuntimeException e) {
+                log.warn("启动时清理僵尸断点失败，继续恢复流程: {}", e.getMessage());
             }
 
             int restored = 0;

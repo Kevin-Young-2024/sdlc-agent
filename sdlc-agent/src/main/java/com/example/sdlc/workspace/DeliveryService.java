@@ -21,27 +21,54 @@ public class DeliveryService {
     private final WorkspaceRegistry registry;
     private final WriteProperties props;
     private final GitHubClient github;
+    private final WorkflowLease lease;
 
-    public DeliveryService(WorkspaceRegistry registry, WriteProperties props, GitHubClient github) {
+    public DeliveryService(WorkspaceRegistry registry, WriteProperties props,
+                           GitHubClient github, WorkflowLease lease) {
         this.registry = registry;
         this.props = props;
         this.github = github;
+        this.lease = lease;
     }
 
     public record CommitResult(String workspaceId, String branch, String commitSha, String message) {
     }
 
+    /**
+     * 沙箱状态机的串行化包装。
+     *
+     * submit/approve/commit 都会读写同一份状态（PENDING → APPROVED → COMMITTED），
+     * 而 commit 的「校验 token → 比对 diff 指纹 → 提交」不是原子的：
+     * 两个并发 commit 会双双通过校验，然后同一个变更被提交两次（第二次为空提交或重复 commit）。
+     * 这里用 workspace 级租约把它们串起来；同时只有一个 in-flight 流程进沙箱，
+     * 也就顺带保证了 worktree 不被并发 git 操作踩坏。
+     */
+    private <T> T withWorkspaceLease(String workspaceId, java.util.function.Supplier<T> action) {
+        WorkflowLease.Handle handle = lease.tryAcquire(
+                        LeaseConflictException.workspaceKey(workspaceId), "delivery")
+                .orElseThrow(() -> new LeaseConflictException(
+                        "沙箱 " + workspaceId + " 正在被另一个请求处理，请稍后重试"));
+        try {
+            return action.get();
+        } finally {
+            lease.release(handle);
+        }
+    }
+
     /** 冻结变更集，进入待审批 */
     public ChangeSet submit(String workspaceId) {
-        return registry.get(workspaceId).freeze();
+        return withWorkspaceLease(workspaceId, () -> registry.get(workspaceId).freeze());
     }
 
     public ManagedWorkspace.Approval approve(String workspaceId) {
-        return registry.get(workspaceId).approve();
+        return withWorkspaceLease(workspaceId, () -> registry.get(workspaceId).approve());
     }
 
     public void reject(String workspaceId) {
-        registry.get(workspaceId).reject();
+        withWorkspaceLease(workspaceId, () -> {
+            registry.get(workspaceId).reject();
+            return null;
+        });
     }
 
     public void discard(String workspaceId) {
@@ -50,6 +77,10 @@ public class DeliveryService {
 
     /** 提交。三重复核：审批凭证、有效期、diff 指纹；再检查 base 是否漂移 */
     public CommitResult commit(String workspaceId, String token, String message) {
+        return withWorkspaceLease(workspaceId, () -> doCommit(workspaceId, token, message));
+    }
+
+    private CommitResult doCommit(String workspaceId, String token, String message) {
         ManagedWorkspace ws = registry.get(workspaceId);
         ws.verifyApproval(token);
 

@@ -68,6 +68,16 @@ if [ "${1:-}" = "--check" ]; then
   echo "SESSION_PASSED_TTL       = ${SESSION_PASSED_TTL:-24h (默认)}"
   echo "SESSION_ESCALATED_TTL    = ${SESSION_ESCALATED_TTL:-12h (默认)}"
   echo "SESSION_CLEANUP_INTERVAL = ${SESSION_CLEANUP_INTERVAL:-5m (默认)}"
+  echo "--- 并发与回收 ---"
+  echo "AGENT_APPROVAL_SWEEP_INTERVAL_MS    = ${AGENT_APPROVAL_SWEEP_INTERVAL_MS:-300000 (5m，僵尸断点周期回收)}"
+  echo "AGENT_WORKSPACE_ORPHAN_GRACE_MINUTES = ${AGENT_WORKSPACE_ORPHAN_GRACE_MINUTES:-120 (2h，无引用且静默超时才回收)}"
+  echo "--- 密钥轮换 ---"
+  if [ -n "${AGENT_SIGNING_KEYS:-}" ]; then
+    echo "AGENT_SIGNING_KEYS = 已配置（${AGENT_SIGNING_KEYS%%=*}... 多密钥模式）"
+    echo "AGENT_CURRENT_KID  = ${AGENT_CURRENT_KID:-(未设置，多密钥模式必须设置)}"
+  else
+    echo "AGENT_SIGNING_KEYS = (未设置 → 单密钥模式，沿用 IDENTITY_SIGNING_SECRET)"
+  fi
   exit 0
 fi
 

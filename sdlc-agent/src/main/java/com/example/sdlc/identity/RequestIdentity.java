@@ -42,19 +42,28 @@ public class RequestIdentity {
      * @param signature  X-User-Signature（十六进制；签名模式下缺失即拒绝）
      */
     public String resolve(String userId, String timestamp, String signature) {
+        return resolve(userId, timestamp, signature, null);
+    }
+
+    /**
+     * 解析身份（带密钥轮换的 kid）。
+     *
+     * @param kid X-User-Kid，可为空；为空时走当前密钥，与旧网关兼容
+     */
+    public String resolve(String userId, String timestamp, String signature, String kid) {
         if (props.isSignatureRequired()) {
-            return resolveSigned(userId, timestamp, signature);
+            return resolveSigned(userId, timestamp, signature, kid);
         }
         return resolveHeaderOnly(userId);
     }
 
-    private String resolveSigned(String userId, String timestamp, String signature) {
+    private String resolveSigned(String userId, String timestamp, String signature, String kid) {
         String value = normalize(userId);
         if (value == null) {
             throw new ForbiddenException("缺少身份请求头 " + HEADER + "，无法归属会话");
         }
         // 先验签再认身份：签名不通过时 userId 本身也不可信，不应进入后续任何逻辑
-        verifier.verify(value, timestamp, signature);
+        verifier.verify(value, timestamp, signature, kid);
         return value;
     }
 

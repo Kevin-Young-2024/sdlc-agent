@@ -11,6 +11,7 @@ import com.example.sdlc.identity.IdentityProperties;
 import com.example.sdlc.identity.RequestIdentity;
 import com.example.sdlc.identity.SessionOwnership;
 import com.example.sdlc.requirement.RequirementAnalysisService;
+import com.example.sdlc.workspace.WorkflowLease;
 import com.example.sdlc.workspace.WorkspaceRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,6 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -52,6 +54,8 @@ class WorkflowApprovalOwnershipTest {
     private SessionOwnership sessionOwnership;
     @Mock
     private ApprovalThreadRepository pendingRepository;
+    @Mock
+    private WorkflowLease lease;
     private WorkflowApprovalController controller;
 
     @BeforeEach
@@ -60,17 +64,20 @@ class WorkflowApprovalOwnershipTest {
         props.setSignatureRequired(false);
         ownership = new ApprovalOwnership();
         sessionOwnership = new SessionOwnership();
+        // 本组用例只关心归属拦截，租约默认总是抢到；租约本身的并发语义见 WorkflowLeaseTest
+        lenient().when(lease.tryAcquire(any(), any()))
+                .thenReturn(Optional.of(new WorkflowLease.Handle("k", "o", java.time.Duration.ofMinutes(1))));
         controller = new WorkflowApprovalController(
                 graph, registry, analysisService,
                 new RequestIdentity(props, new IdentitySignatureVerifier(props)),
-                ownership, sessionOwnership, pendingRepository, writeProps());
+                ownership, sessionOwnership, pendingRepository, lease, writeProps());
     }
 
     @Test
     void 他人查询状态被拒绝且不访问图() {
         ownership.bind("t-1", "alice");
 
-        assertThatThrownBy(() -> controller.status("t-1", null, null, "bob"))
+        assertThatThrownBy(() -> controller.status("t-1", null, null, "bob", null))
                 .isInstanceOf(ForbiddenException.class)
                 .hasMessageContaining("无权访问");
         verifyNoInteractions(graph);
@@ -81,7 +88,7 @@ class WorkflowApprovalOwnershipTest {
         ownership.bind("t-1", "alice");
 
         assertThatThrownBy(() -> controller.decide(
-                "t-1", new WorkflowApprovalController.DecideRequest("approved", null), null, null, "bob"))
+                "t-1", new WorkflowApprovalController.DecideRequest("approved", null), null, null, "bob", null))
                 .isInstanceOf(ForbiddenException.class);
         verify(graph, never()).updateState(any(RunnableConfig.class), anyMap());
     }
@@ -90,7 +97,7 @@ class WorkflowApprovalOwnershipTest {
     void 他人抢占threadId启动被拒绝且不跑图() {
         ownership.bind("t-1", "alice");
 
-        assertThatThrownBy(() -> controller.start(specRequest("t-1"), null, null, "bob"))
+        assertThatThrownBy(() -> controller.start(specRequest("t-1"), null, null, "bob", null))
                 .isInstanceOf(ForbiddenException.class);
         verify(graph, never()).invokeAndGetOutput(anyMap(), any(RunnableConfig.class));
     }
@@ -101,7 +108,7 @@ class WorkflowApprovalOwnershipTest {
         WorkflowApprovalController.StartRequest req =
                 new WorkflowApprovalController.StartRequest("s-alice", null, null);
 
-        assertThatThrownBy(() -> controller.start(req, null, null, "bob"))
+        assertThatThrownBy(() -> controller.start(req, null, null, "bob", null))
                 .isInstanceOf(ForbiddenException.class)
                 .hasMessageContaining("无权访问会话");
         verifyNoInteractions(analysisService, graph);
@@ -111,7 +118,7 @@ class WorkflowApprovalOwnershipTest {
     void 强制模式缺失身份头时启动被拒绝() {
         props.setRequireIdentity(true);
 
-        assertThatThrownBy(() -> controller.start(specRequest(null), null, null, null))
+        assertThatThrownBy(() -> controller.start(specRequest(null), null, null, null, null))
                 .isInstanceOf(ForbiddenException.class)
                 .hasMessageContaining("X-User-Id");
         verifyNoInteractions(graph);
@@ -128,7 +135,7 @@ class WorkflowApprovalOwnershipTest {
                 .thenReturn(Optional.empty());
         when(state.value("changes")).thenReturn(Optional.empty());
 
-        Map<String, Object> out = controller.start(specRequest("t-new"), null, null, "alice");
+        Map<String, Object> out = controller.start(specRequest("t-new"), null, null, "alice", null);
 
         assertThat(out).containsEntry("threadId", "t-new");
         assertThatThrownBy(() -> ownership.requireOwner("t-new", "alice"))

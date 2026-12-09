@@ -37,8 +37,9 @@ public class RequirementController {
             @RequestBody Map<String, String> body,
             @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId,
             @RequestHeader(value = IdentitySignatureVerifier.TIMESTAMP_HEADER, required = false) String timestamp,
-            @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature) {
-        String owner = IdentityHeaders.of(userId, timestamp, signature).resolve(identity);
+            @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature,
+            @RequestHeader(value = IdentitySignatureVerifier.KID_HEADER, required = false) String kid) {
+        String owner = IdentityHeaders.of(userId, timestamp, signature, kid).resolve(identity);
         String requirement = body.get("requirement");
         if (requirement == null || requirement.isBlank()) {
             throw new IllegalArgumentException("requirement 不能为空");
@@ -53,8 +54,9 @@ public class RequirementController {
             @RequestBody Map<String, String> body,
             @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId,
             @RequestHeader(value = IdentitySignatureVerifier.TIMESTAMP_HEADER, required = false) String timestamp,
-            @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature) {
-        String owner = IdentityHeaders.of(userId, timestamp, signature).resolve(identity);
+            @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature,
+            @RequestHeader(value = IdentitySignatureVerifier.KID_HEADER, required = false) String kid) {
+        String owner = IdentityHeaders.of(userId, timestamp, signature, kid).resolve(identity);
         sessionOwnership.requireOwner(sessionId, owner);
         String answer = body.get("answer");
         if (answer == null || answer.isBlank()) {
@@ -69,8 +71,9 @@ public class RequirementController {
             @PathVariable String sessionId,
             @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId,
             @RequestHeader(value = IdentitySignatureVerifier.TIMESTAMP_HEADER, required = false) String timestamp,
-            @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature) {
-        String owner = IdentityHeaders.of(userId, timestamp, signature).resolve(identity);
+            @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature,
+            @RequestHeader(value = IdentitySignatureVerifier.KID_HEADER, required = false) String kid) {
+        String owner = IdentityHeaders.of(userId, timestamp, signature, kid).resolve(identity);
         sessionOwnership.requireOwner(sessionId, owner);
         InterviewSession session = service.getSession(sessionId, owner);
         // InterviewSession 的 accessor 是 id() 形式，Jackson 不会序列化成属性，显式组装

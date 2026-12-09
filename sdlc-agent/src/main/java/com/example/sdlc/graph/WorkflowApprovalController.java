@@ -12,7 +12,9 @@ import com.example.sdlc.requirement.InterviewSession;
 import com.example.sdlc.requirement.RequirementAnalysisService;
 import com.example.sdlc.requirement.RequirementSpec;
 import com.example.sdlc.workspace.ChangeSet;
+import com.example.sdlc.workspace.LeaseConflictException;
 import com.example.sdlc.workspace.ManagedWorkspace;
+import com.example.sdlc.workspace.WorkflowLease;
 import com.example.sdlc.workspace.WorkspaceException;
 import com.example.sdlc.workspace.WorkspaceRegistry;
 import com.example.sdlc.workspace.WriteProperties;
@@ -49,6 +51,7 @@ public class WorkflowApprovalController {
     private final ApprovalOwnership ownership;
     private final SessionOwnership sessionOwnership;
     private final ApprovalThreadRepository pendingRepository;
+    private final WorkflowLease lease;
     private final WriteProperties props;
 
     public WorkflowApprovalController(@Qualifier("requirementToCodeGraph") CompiledGraph graph,
@@ -58,6 +61,7 @@ public class WorkflowApprovalController {
                                       ApprovalOwnership ownership,
                                       SessionOwnership sessionOwnership,
                                       ApprovalThreadRepository pendingRepository,
+                                      WorkflowLease lease,
                                       WriteProperties props) {
         this.graph = graph;
         this.registry = registry;
@@ -66,6 +70,7 @@ public class WorkflowApprovalController {
         this.ownership = ownership;
         this.sessionOwnership = sessionOwnership;
         this.pendingRepository = pendingRepository;
+        this.lease = lease;
         this.props = props;
     }
 
@@ -74,14 +79,29 @@ public class WorkflowApprovalController {
     public Map<String, Object> start(@RequestBody StartRequest req,
                                      @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId,
                                      @RequestHeader(value = IdentitySignatureVerifier.TIMESTAMP_HEADER, required = false) String timestamp,
-                                     @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature)
+                                     @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature,
+                                     @RequestHeader(value = IdentitySignatureVerifier.KID_HEADER, required = false) String kid)
             throws Exception {
-        String owner = IdentityHeaders.of(userId, timestamp, signature).resolve(identity);
+        String owner = IdentityHeaders.of(userId, timestamp, signature, kid).resolve(identity);
         RequirementSpec spec = resolveSpec(req, owner);
         String threadId = (req.threadId() == null || req.threadId().isBlank())
                 ? "approval-" + UUID.randomUUID() : req.threadId();
         // 必须先绑定归属再跑图：threadId 冲突时不能覆盖他人检查点，也不能白烧模型调用
         ownership.bind(threadId, owner);
+        // 一个 threadId 可能被两个客户端同时 start（重试、双击）：没有租约时
+        // 两边都会跑到 approval 节点，各自登记一份挂起索引，后完成的把前面的覆盖掉。
+        WorkflowLease.Handle handle = lease.tryAcquire(
+                        LeaseConflictException.approvalKey(threadId), owner)
+                .orElseThrow(() -> LeaseConflictException.forThread(threadId));
+        try {
+            return doStart(threadId, owner, spec);
+        } finally {
+            lease.release(handle);
+        }
+    }
+
+    private Map<String, Object> doStart(String threadId, String owner, RequirementSpec spec)
+            throws Exception {
         RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
 
         Map<String, Object> input = new HashMap<>();
@@ -119,9 +139,10 @@ public class WorkflowApprovalController {
     public Map<String, Object> status(@PathVariable String threadId,
                                       @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId,
                                      @RequestHeader(value = IdentitySignatureVerifier.TIMESTAMP_HEADER, required = false) String timestamp,
-                                     @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature) {
+                                     @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature,
+                                     @RequestHeader(value = IdentitySignatureVerifier.KID_HEADER, required = false) String kid) {
         ownership.requireOwner(threadId,
-                IdentityHeaders.of(userId, timestamp, signature).resolve(identity));
+                IdentityHeaders.of(userId, timestamp, signature, kid).resolve(identity));
         RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
         ApprovalThreadRepository.PendingApproval waiting = pendingRepository.find(threadId).orElse(null);
         Map<String, Object> out = new HashMap<>();
@@ -143,11 +164,28 @@ public class WorkflowApprovalController {
                                       @RequestBody DecideRequest req,
                                       @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId,
                                      @RequestHeader(value = IdentitySignatureVerifier.TIMESTAMP_HEADER, required = false) String timestamp,
-                                     @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature)
+                                     @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature,
+                                     @RequestHeader(value = IdentitySignatureVerifier.KID_HEADER, required = false) String kid)
             throws Exception {
         // 归属校验必须在读取 pending 之前，否则越权者能借错误信息探测他人线程是否存在
-        ownership.requireOwner(threadId,
-                IdentityHeaders.of(userId, timestamp, signature).resolve(identity));
+        String owner = IdentityHeaders.of(userId, timestamp, signature, kid).resolve(identity);
+        ownership.requireOwner(threadId, owner);
+
+        // 恢复流程不可回滚：更新检查点 → 跑图 → 写库 → 发 token 这四步无法放进一个事务。
+        // 并发或双实例下两个请求都会恢复成功，然后后完成的把 pending 删掉，
+        // 表现为「两个 200、token 多签一次」而不是报错。这里前置一道租约把它挡成 409。
+        WorkflowLease.Handle handle = lease.tryAcquire(
+                        LeaseConflictException.approvalKey(threadId), owner)
+                .orElseThrow(() -> LeaseConflictException.forThread(threadId));
+        try {
+            return doDecide(threadId, req, owner);
+        } finally {
+            lease.release(handle);
+        }
+    }
+
+    private Map<String, Object> doDecide(String threadId, DecideRequest req, String owner)
+            throws Exception {
         RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
         ApprovalThreadRepository.PendingApproval waiting = pendingRepository.find(threadId).orElse(null);
         if (waiting == null) {
@@ -157,6 +195,8 @@ public class WorkflowApprovalController {
         if (!decision.equals("approved") && !decision.equals("rejected")) {
             throw new IllegalArgumentException("decision 只能是 approved 或 rejected");
         }
+        // 拿到租约后再复核归属：等待期间管理端可能已把这条断点清掉或转给别人
+        ownership.requireOwner(threadId, owner);
 
         Map<String, Object> update = new HashMap<>();
         update.put("approvalDecision", decision);
@@ -166,6 +206,7 @@ public class WorkflowApprovalController {
         RunnableConfig updated = graph.updateState(config, update);
         OverAllState state = graph.invoke(Map.of(), updated.withResume())
                 .orElseThrow(() -> new IllegalStateException("恢复后流程无输出"));
+        // 决策落定后再删索引：这里在租约内，不会被另一个请求插进来同时删
         pendingRepository.delete(threadId);
 
         Map<String, Object> out = new HashMap<>();

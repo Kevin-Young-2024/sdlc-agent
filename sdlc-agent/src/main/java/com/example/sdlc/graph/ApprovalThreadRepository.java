@@ -34,6 +34,8 @@ public class ApprovalThreadRepository {
             "DELETE FROM approval_thread WHERE created_at < ?";
     private static final String FIND_SINCE_SQL =
             "SELECT * FROM approval_thread WHERE created_at >= ?";
+    private static final String FIND_BEFORE_SQL =
+            "SELECT * FROM approval_thread WHERE created_at < ?";
 
     private final JdbcTemplate jdbcTemplate;
     private final JsonMapper jsonMapper;
@@ -80,6 +82,20 @@ public class ApprovalThreadRepository {
     /** 清理僵尸审批：进程被杀后残留的待审批记录 */
     public int deleteOlderThan(Instant cutoff) {
         return jdbcTemplate.update(DELETE_EXPIRED_SQL, Timestamp.from(cutoff));
+    }
+
+    /**
+     * 早于某时刻创建的待审批记录。
+     * 清扫要在删除之前拿到 threadId 列表——删完就查不到了，归属绑定会残留。
+     */
+    public java.util.List<PendingApproval> findCreatedBefore(Instant cutoff) {
+        return jdbcTemplate.query(FIND_BEFORE_SQL,
+                (rs, rowNum) -> new PendingApproval(
+                        rs.getString("thread_id"),
+                        rs.getString("owner"),
+                        rs.getString("workspace_id"),
+                        readChanges(rs.getString("changes_json"))),
+                Timestamp.from(cutoff));
     }
 
     @SuppressWarnings("unchecked")

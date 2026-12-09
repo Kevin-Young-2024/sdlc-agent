@@ -35,6 +35,25 @@ public class IdentityProperties {
     /** 签名时间戳允许的偏差窗口，用于防重放；网关与本服务需做时钟同步 */
     private Duration signatureTolerance = Duration.ofMinutes(5);
 
+    /**
+     * 密钥轮换：当前用于**签发**（校验时用于收尾）的密钥 id。
+     *
+     * 不轮换时留空即可：不配置 kid 的部署走"单密钥模式"，协议里也不带 kid 头，
+     * 与升级前的网关完全兼容。
+     */
+    private String currentKid = "";
+
+    /**
+     * 可接受的密钥表，格式 {@code kid=密钥}，多个用逗号分隔，例如 {@code k2=new,k1=old}。
+     *
+     * 之所以支持"多把密钥同时有效"，是因为轮换必须能不停机完成：
+     * 先让服务认识新密钥（新旧都验），再切网关签发，最后才把旧密钥删掉。
+     * 任何一步都要求服务同一时刻能验两把密钥，否则切换窗口内所有请求都会 403。
+     *
+     * 密钥本身仍可留在环境变量里：这里写变量名（{@code ENV:变量名}）则从环境变量读整串。
+     */
+    private String signingKeys = "";
+
     public boolean isRequireIdentity() {
         return requireIdentity;
     }
@@ -73,5 +92,21 @@ public class IdentityProperties {
 
     public void setSignatureTolerance(Duration signatureTolerance) {
         this.signatureTolerance = signatureTolerance;
+    }
+
+    public String getCurrentKid() {
+        return currentKid;
+    }
+
+    public void setCurrentKid(String currentKid) {
+        this.currentKid = currentKid;
+    }
+
+    public String getSigningKeys() {
+        return signingKeys;
+    }
+
+    public void setSigningKeys(String signingKeys) {
+        this.signingKeys = signingKeys;
     }
 }

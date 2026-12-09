@@ -10,8 +10,10 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * threadId → 归属人绑定。
  *
- * 与 MemorySaver 同为进程内状态：重启后绑定与检查点一起丢失，未决审批无法恢复。
- * 已完成线程的绑定也保留，防止复用同一 threadId 读到旧检查点。
+ * 这个映射是 fail-closed 校验的依据：查不到就是 403。
+ * 进程内状态意味着重启后会丢，因此由 {@link ApprovalRecoveryBootstrap} 按库里的
+ * 待审批记录重建；已经决策完成的线程不重建——它的 pending 记录已被删除，
+ * 重启后再绑定回去只会留下一个"绑着但查不到断点"的残影（见 25.4 的实测记录）。
  */
 @Component
 @ConditionalOnProperty(name = "app.agent.write.enabled", havingValue = "true")

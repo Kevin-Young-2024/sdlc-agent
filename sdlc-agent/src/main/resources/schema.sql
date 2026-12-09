@@ -51,3 +51,15 @@ CREATE TABLE IF NOT EXISTS approval_thread (
     changes_json CLOB,
     created_at   TIMESTAMP(9) NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_approval_thread_created
+    ON approval_thread (created_at);
+
+-- 线程级互斥租约。同一 threadId 的恢复流程（更新检查点 + 跑图 + 写库）
+-- 不可回滚，靠请求内的状态检查挡不住并发/双实例的重复推进，只能前置一把库内锁。
+-- 用"到期时间"而不是"布尔占用"：进程被 kill 后租约到点自动可抢，不会永久卡死。
+CREATE TABLE IF NOT EXISTS workflow_lease (
+    lease_key  VARCHAR(160) NOT NULL PRIMARY KEY,
+    owner      VARCHAR(128) NOT NULL,
+    expires_at TIMESTAMP(9) NOT NULL
+);

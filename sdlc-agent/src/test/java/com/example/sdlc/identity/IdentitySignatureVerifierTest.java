@@ -119,7 +119,7 @@ class IdentitySignatureVerifierTest {
     @Test
     void 未配置密钥时fail_closed() {
         props.setSigningSecretEnv("SDLC_TEST_DEFINITELY_MISSING_SECRET");
-        IdentitySignatureVerifier v = new IdentitySignatureVerifier(props, Clock.fixed(NOW, ZoneOffset.UTC), null);
+        IdentitySignatureVerifier v = new IdentitySignatureVerifier(props, Clock.fixed(NOW, ZoneOffset.UTC), (IdentitySecretRing) null);
         long ts = NOW.getEpochSecond();
 
         // 密钥缺失不能退化成"放行"，否则一次配置疏漏就变成静默失效
