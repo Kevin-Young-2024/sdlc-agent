@@ -48,10 +48,11 @@ public class DeliveryService {
                         LeaseConflictException.workspaceKey(workspaceId), "delivery")
                 .orElseThrow(() -> new LeaseConflictException(
                         "沙箱 " + workspaceId + " 正在被另一个请求处理，请稍后重试"));
-        try {
+        // commit 涉及 git 操作，可能超过默认租约；心跳保证慢操作不被并发请求抢占。
+        // close() 停止心跳并凭 token 释放，迟到的释放不会碰到新持有者。
+        try (WorkflowLease.LeaseSession session = lease.heartbeat(handle)) {
+            session.ensureHeld();
             return action.get();
-        } finally {
-            lease.release(handle);
         }
     }
 

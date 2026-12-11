@@ -46,6 +46,12 @@ public class WriteProperties {
     private long approvalSweepInitialDelayMs = 60_000;
 
     /**
+     * 决策幂等记录的保留期（分钟）。默认与审批 token 的 30 分钟有效期一致：
+     * 回放返回一个早已过期的 token 没有意义，不如让客户端收到明确冲突。
+     */
+    private int decisionRetentionMinutes = 30;
+
+    /**
      * 沙箱孤儿目录的"静默期"（分钟）：目录最后修改时间早于该窗口，
      * 且没有任何活跃引用（内存注册表、待审批断点）时才回收。
      * 原先是固定 7 天，异常中断的目录最长会残留一周。
@@ -122,6 +128,8 @@ public class WriteProperties {
     public void setApprovalSweepIntervalMs(long approvalSweepIntervalMs) { this.approvalSweepIntervalMs = approvalSweepIntervalMs; }
     public long getApprovalSweepInitialDelayMs() { return approvalSweepInitialDelayMs; }
     public void setApprovalSweepInitialDelayMs(long approvalSweepInitialDelayMs) { this.approvalSweepInitialDelayMs = approvalSweepInitialDelayMs; }
+    public int getDecisionRetentionMinutes() { return decisionRetentionMinutes; }
+    public void setDecisionRetentionMinutes(int decisionRetentionMinutes) { this.decisionRetentionMinutes = decisionRetentionMinutes; }
     public int getWorkspaceOrphanGraceMinutes() { return workspaceOrphanGraceMinutes; }
     public void setWorkspaceOrphanGraceMinutes(int workspaceOrphanGraceMinutes) { this.workspaceOrphanGraceMinutes = workspaceOrphanGraceMinutes; }
     public Git getGit() { return git; }

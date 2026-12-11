@@ -4,6 +4,7 @@ import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
+import com.example.sdlc.identity.ForbiddenException;
 import com.example.sdlc.identity.IdentityHeaders;
 import com.example.sdlc.identity.IdentitySignatureVerifier;
 import com.example.sdlc.identity.RequestIdentity;
@@ -15,6 +16,7 @@ import com.example.sdlc.workspace.ChangeSet;
 import com.example.sdlc.workspace.LeaseConflictException;
 import com.example.sdlc.workspace.ManagedWorkspace;
 import com.example.sdlc.workspace.WorkflowLease;
+import com.example.sdlc.workspace.WorkflowLease.LeaseSession;
 import com.example.sdlc.workspace.WorkspaceException;
 import com.example.sdlc.workspace.WorkspaceRegistry;
 import com.example.sdlc.workspace.WriteProperties;
@@ -22,9 +24,12 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -51,6 +56,7 @@ public class WorkflowApprovalController {
     private final ApprovalOwnership ownership;
     private final SessionOwnership sessionOwnership;
     private final ApprovalThreadRepository pendingRepository;
+    private final ApprovalDecisionStore decisionStore;
     private final WorkflowLease lease;
     private final WriteProperties props;
 
@@ -61,6 +67,7 @@ public class WorkflowApprovalController {
                                       ApprovalOwnership ownership,
                                       SessionOwnership sessionOwnership,
                                       ApprovalThreadRepository pendingRepository,
+                                      ApprovalDecisionStore decisionStore,
                                       WorkflowLease lease,
                                       WriteProperties props) {
         this.graph = graph;
@@ -70,6 +77,7 @@ public class WorkflowApprovalController {
         this.ownership = ownership;
         this.sessionOwnership = sessionOwnership;
         this.pendingRepository = pendingRepository;
+        this.decisionStore = decisionStore;
         this.lease = lease;
         this.props = props;
     }
@@ -93,15 +101,15 @@ public class WorkflowApprovalController {
         WorkflowLease.Handle handle = lease.tryAcquire(
                         LeaseConflictException.approvalKey(threadId), owner)
                 .orElseThrow(() -> LeaseConflictException.forThread(threadId));
-        try {
-            return doStart(threadId, owner, spec);
-        } finally {
-            lease.release(handle);
+        // 图执行可能很慢，心跳持续续期；close() 负责停心跳并释放租约
+        try (LeaseSession session = lease.heartbeat(handle)) {
+            session.ensureHeld();
+            return doStart(threadId, owner, spec, session);
         }
     }
 
-    private Map<String, Object> doStart(String threadId, String owner, RequirementSpec spec)
-            throws Exception {
+    private Map<String, Object> doStart(String threadId, String owner, RequirementSpec spec,
+                                        LeaseSession session) throws Exception {
         RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
 
         Map<String, Object> input = new HashMap<>();
@@ -110,6 +118,7 @@ public class WorkflowApprovalController {
         input.put("reviewRound", 0);
         input.put("pauseForApproval", true);
 
+        session.ensureHeld();
         Object output = graph.invokeAndGetOutput(input, config).orElse(null);
         OverAllState state = graph.getState(config).state();
         String workspaceId = state.value("workspaceId", String.class).orElse("");
@@ -141,8 +150,29 @@ public class WorkflowApprovalController {
                                      @RequestHeader(value = IdentitySignatureVerifier.TIMESTAMP_HEADER, required = false) String timestamp,
                                      @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature,
                                      @RequestHeader(value = IdentitySignatureVerifier.KID_HEADER, required = false) String kid) {
-        ownership.requireOwner(threadId,
-                IdentityHeaders.of(userId, timestamp, signature, kid).resolve(identity));
+        String owner = IdentityHeaders.of(userId, timestamp, signature, kid).resolve(identity);
+
+        // 已决策线程的内存归属在重启后不会重建（P11 记录的 403 语义）。
+        // 现在决策记录本身落库，原主人凭它仍可查询到结果；别人依旧 403，不泄漏任何状态。
+        Optional<ApprovalDecisionStore.DecisionRecord> decided = decisionStore.findAnyForThread(threadId);
+        if (decided.isPresent()) {
+            ApprovalDecisionStore.DecisionRecord record = decided.get();
+            if (!record.owner().equals(owner)) {
+                throw new ForbiddenException("无权访问审批线程 " + threadId);
+            }
+            Map<String, Object> out = new HashMap<>();
+            out.put("threadId", threadId);
+            out.put("exists", true);
+            out.put("waiting", false);
+            out.put("status", record.done() ? "COMPLETED" : "DECIDING");
+            if (record.done()) {
+                out.put("approvalStatus", record.response().get("approvalStatus"));
+                out.put("workspaceId", record.response().get("workspaceId"));
+            }
+            return out;
+        }
+
+        ownership.requireOwner(threadId, owner);
         RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
         ApprovalThreadRepository.PendingApproval waiting = pendingRepository.find(threadId).orElse(null);
         Map<String, Object> out = new HashMap<>();
@@ -158,18 +188,44 @@ public class WorkflowApprovalController {
         return out;
     }
 
-    /** 提交决策并恢复流程 */
+    /**
+     * 提交决策并恢复流程。
+     *
+     * 幂等键通过 {@code X-Idempotency-Key} 传入，缺省就是 threadId——一个线程只允许一次决策。
+     * 网络超时重试时，同一把键会命中首次的完整响应（含同一 token），不会二次恢复图。
+     */
     @PostMapping("/{threadId}/decide")
     public Map<String, Object> decide(@PathVariable String threadId,
                                       @RequestBody DecideRequest req,
                                       @RequestHeader(value = RequestIdentity.HEADER, required = false) String userId,
                                      @RequestHeader(value = IdentitySignatureVerifier.TIMESTAMP_HEADER, required = false) String timestamp,
                                      @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature,
-                                     @RequestHeader(value = IdentitySignatureVerifier.KID_HEADER, required = false) String kid)
+                                     @RequestHeader(value = IdentitySignatureVerifier.KID_HEADER, required = false) String kid,
+                                     @RequestHeader(value = ApprovalDecisionStore.IDEMPOTENCY_HEADER, required = false) String idempotencyKey)
             throws Exception {
-        // 归属校验必须在读取 pending 之前，否则越权者能借错误信息探测他人线程是否存在
         String owner = IdentityHeaders.of(userId, timestamp, signature, kid).resolve(identity);
+        String key = ApprovalDecisionStore.normalizeKey(threadId, idempotencyKey);
+
+        // 先查落库的决策记录：它比进程内归属更持久，重启后的重放也要能命中。
+        Optional<ApprovalDecisionStore.DecisionRecord> prior = decisionStore.find(threadId, key);
+        if (prior.isPresent()) {
+            return replay(prior.get(), owner, req);
+        }
+        Optional<ApprovalDecisionStore.DecisionRecord> any = decisionStore.findAnyForThread(threadId);
+        if (any.isPresent()) {
+            if (!any.get().owner().equals(owner)) {
+                throw new ForbiddenException("无权访问审批线程 " + threadId);
+            }
+            throw new IdempotencyConflictException(
+                    "线程 " + threadId + " 已有决策记录，请携带原幂等键重放，或省略该请求头");
+        }
+
+        // 归属校验必须在读取 pending 之前，否则越权者能借错误信息探测他人线程是否存在
         ownership.requireOwner(threadId, owner);
+        String decision = normalizeDecision(req.decision());
+        if (pendingRepository.find(threadId).isEmpty()) {
+            throw new IllegalStateException("线程 " + threadId + " 没有待处理的审批断点");
+        }
 
         // 恢复流程不可回滚：更新检查点 → 跑图 → 写库 → 发 token 这四步无法放进一个事务。
         // 并发或双实例下两个请求都会恢复成功，然后后完成的把 pending 删掉，
@@ -177,35 +233,84 @@ public class WorkflowApprovalController {
         WorkflowLease.Handle handle = lease.tryAcquire(
                         LeaseConflictException.approvalKey(threadId), owner)
                 .orElseThrow(() -> LeaseConflictException.forThread(threadId));
-        try {
-            return doDecide(threadId, req, owner);
-        } finally {
-            lease.release(handle);
+        try (LeaseSession session = lease.heartbeat(handle)) {
+            String hash = ApprovalDecisionStore.payloadHash(req.decision(), req.note());
+            boolean[] mutationStarted = {false};
+            try {
+                Map<String, Object> out = doDecide(threadId, decision, req.note(), owner, session, () -> {
+                    if (!decisionStore.reserve(threadId, key, owner, decision, hash, Instant.now())) {
+                        throw new IdempotencyConflictException("幂等键 " + key + " 已被占用，请重试");
+                    }
+                    mutationStarted[0] = true;
+                });
+                decisionStore.complete(threadId, key, out, Instant.now());
+                return out;
+            } catch (Exception | Error e) {
+                // 还没动图状态就失败：撤销占位，客户端可以原样重试。
+                // 已经开始恢复则保留 IN_PROGRESS，宁可让重试拿到 409 也不能二次推进。
+                if (!mutationStarted[0]) {
+                    decisionStore.abandon(threadId, key);
+                }
+                throw e;
+            }
         }
     }
 
-    private Map<String, Object> doDecide(String threadId, DecideRequest req, String owner)
+    /** 同一幂等键的重放：校验归属与载荷，原样返回首次响应 */
+    private Map<String, Object> replay(ApprovalDecisionStore.DecisionRecord record,
+                                       String owner, DecideRequest req) {
+        if (!record.owner().equals(owner)) {
+            throw new ForbiddenException("无权访问审批线程 " + record.threadId() + " 的决策结果");
+        }
+        normalizeDecision(req.decision());
+        String hash = ApprovalDecisionStore.payloadHash(req.decision(), req.note());
+        if (!record.payloadHash().equals(hash)) {
+            throw new IdempotencyConflictException(
+                    "幂等键 " + record.idemKey() + " 已用于不同的决策，拒绝重放");
+        }
+        if (!record.done()) {
+            throw new LeaseConflictException(
+                    "线程 " + record.threadId() + " 的决策正在处理中，请稍后重试");
+        }
+        Map<String, Object> out = new HashMap<>(record.response());
+        out.put("replay", true);
+        return out;
+    }
+
+    private static String normalizeDecision(String value) {
+        String decision = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+        if (!decision.equals("approved") && !decision.equals("rejected")) {
+            throw new IllegalArgumentException("decision 只能是 approved 或 rejected");
+        }
+        return decision;
+    }
+
+    /**
+     * beforeMutation 在图状态被改动之前调用：先写决策占位，
+     * 这样进程在恢复途中被 kill 时，重试不会二次推进。
+     */
+    private Map<String, Object> doDecide(String threadId, String decision, String note, String owner,
+                                         LeaseSession session, Runnable beforeMutation)
             throws Exception {
         RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
         ApprovalThreadRepository.PendingApproval waiting = pendingRepository.find(threadId).orElse(null);
         if (waiting == null) {
             throw new IllegalStateException("线程 " + threadId + " 没有待处理的审批断点");
         }
-        String decision = req.decision() == null ? "" : req.decision().trim().toLowerCase();
-        if (!decision.equals("approved") && !decision.equals("rejected")) {
-            throw new IllegalArgumentException("decision 只能是 approved 或 rejected");
-        }
         // 拿到租约后再复核归属：等待期间管理端可能已把这条断点清掉或转给别人
         ownership.requireOwner(threadId, owner);
 
         Map<String, Object> update = new HashMap<>();
         update.put("approvalDecision", decision);
-        if (req.note() != null) {
-            update.put("approvalNote", req.note());
+        if (note != null) {
+            update.put("approvalNote", note);
         }
+        session.ensureHeld();
+        beforeMutation.run();
         RunnableConfig updated = graph.updateState(config, update);
         OverAllState state = graph.invoke(Map.of(), updated.withResume())
                 .orElseThrow(() -> new IllegalStateException("恢复后流程无输出"));
+        session.ensureHeld();
         // 决策落定后再删索引：这里在租约内，不会被另一个请求插进来同时删
         pendingRepository.delete(threadId);
 

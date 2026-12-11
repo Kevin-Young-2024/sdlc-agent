@@ -71,6 +71,7 @@ if [ "${1:-}" = "--check" ]; then
   echo "--- 并发与回收 ---"
   echo "AGENT_APPROVAL_SWEEP_INTERVAL_MS    = ${AGENT_APPROVAL_SWEEP_INTERVAL_MS:-300000 (5m，僵尸断点周期回收)}"
   echo "AGENT_WORKSPACE_ORPHAN_GRACE_MINUTES = ${AGENT_WORKSPACE_ORPHAN_GRACE_MINUTES:-120 (2h，无引用且静默超时才回收)}"
+  echo "AGENT_DECISION_RETENTION_MINUTES     = ${AGENT_DECISION_RETENTION_MINUTES:-30 (与审批 token 有效期对齐)}"
   echo "--- 密钥轮换 ---"
   if [ -n "${AGENT_SIGNING_KEYS:-}" ]; then
     echo "AGENT_SIGNING_KEYS = 已配置（${AGENT_SIGNING_KEYS%%=*}... 多密钥模式）"

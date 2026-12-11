@@ -75,6 +75,8 @@ app:
       # 僵尸审批断点的周期回收（毫秒）。只在启动时扫一次的话，长跑实例等于从不清理
       approval-sweep-interval-ms: ${AGENT_APPROVAL_SWEEP_INTERVAL_MS:300000}
       approval-sweep-initial-delay-ms: ${AGENT_APPROVAL_SWEEP_INITIAL_DELAY_MS:60000}
+      # 决策幂等记录保留期（分钟），默认与审批 token 的 30 分钟有效期对齐
+      decision-retention-minutes: ${AGENT_DECISION_RETENTION_MINUTES:30}
       # 沙箱孤儿目录静默期（分钟）：同时满足「无活跃引用」且「超过该窗口未触碰」才回收
       workspace-orphan-grace-minutes: ${AGENT_WORKSPACE_ORPHAN_GRACE_MINUTES:120}
       max-files-per-session: ${AGENT_MAX_FILES:20}

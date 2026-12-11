@@ -149,6 +149,79 @@ class WorkflowLeaseTest {
     }
 
     @Test
+    void 旧凭证不能续期或释放同一个人刚抢到的新租约() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-09T00:00:00Z"));
+        WorkflowLease lease = new WorkflowLease(jdbcTemplate, clock, Duration.ofMinutes(5));
+        String key = newKey();
+
+        WorkflowLease.Handle old = lease.tryAcquire(key, "alice").orElseThrow();
+        lease.release(old);
+        WorkflowLease.Handle fresh = lease.tryAcquire(key, "alice").orElseThrow();
+
+        // 只认 owner 的话这两个断言都会失败：同一个人重试时旧请求的迟续期/迟释放
+        // 会作用到新租约上，互斥静默失效。fencing token 就是为了挡这个。
+        assertThat(lease.renew(old)).isFalse();
+        lease.release(old);
+        assertThat(lease.holder(key)).contains("alice");
+        assertThat(lease.renew(fresh)).isTrue();
+    }
+
+    @Test
+    void 过期租约即使owner相同也不能被续期() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-09T00:00:00Z"));
+        WorkflowLease lease = new WorkflowLease(jdbcTemplate, clock, Duration.ofMinutes(5));
+        String key = newKey();
+
+        WorkflowLease.Handle stale = lease.tryAcquire(key, "alice").orElseThrow();
+        clock.advance(Duration.ofMinutes(6));
+        // 过期即失去持有权，不能靠心跳把自己"续活"
+        assertThat(lease.renew(stale)).isFalse();
+        assertThat(lease.tryAcquire(key, "alice")).isPresent();
+    }
+
+    @Test
+    void 心跳让短租约在慢恢复期间不失效() throws Exception {
+        WorkflowLease lease = new WorkflowLease(jdbcTemplate, Clock.systemUTC(), Duration.ofMillis(700));
+        String key = newKey();
+        WorkflowLease.Handle handle = lease.tryAcquire(key, "alice").orElseThrow();
+
+        try (WorkflowLease.LeaseSession session = lease.heartbeat(handle)) {
+            Thread.sleep(1_800);
+            session.ensureHeld();
+            assertThat(session.isLost()).isFalse();
+            assertThat(lease.holder(key)).contains("alice");
+            assertThat(lease.expiresAt(key)).isPresent()
+                    .hasValueSatisfying(t -> assertThat(t).isAfter(Instant.now()));
+        }
+
+        assertThat(lease.holder(key)).isEmpty();
+    }
+
+    @Test
+    void 租约被抢占后心跳停止且不续新持有者的租约() throws Exception {
+        WorkflowLease lease = new WorkflowLease(jdbcTemplate, Clock.systemUTC(), Duration.ofMillis(600));
+        String key = newKey();
+        WorkflowLease.Handle old = lease.tryAcquire(key, "alice").orElseThrow();
+        WorkflowLease.LeaseSession oldSession = lease.heartbeat(old);
+        Instant before = lease.expiresAt(key).orElseThrow();
+
+        // 模拟旧请求还没结束、新请求已经接手（owner 相同也必须被 fencing 隔开）
+        lease.release(old);
+        WorkflowLease.Handle fresh = lease.tryAcquire(key, "alice").orElseThrow();
+        Instant freshExpiry = lease.expiresAt(key).orElseThrow();
+        Thread.sleep(900);
+
+        assertThat(oldSession.isLost()).isTrue();
+        assertThat(lease.expiresAt(key)).contains(freshExpiry);
+        oldSession.close();
+        // 旧会话的迟到释放不能删掉新租约
+        // 新租约即使已到点，行也应还在——旧会话的迟到释放不能把它删掉
+        assertThat(lease.expiresAt(key)).contains(freshExpiry);
+        lease.release(fresh);
+        assertThat(before).isBeforeOrEqualTo(freshExpiry);
+    }
+
+    @Test
     void 空键与空身份被拒绝_这是编程错误不能静默() {
         WorkflowLease lease = new WorkflowLease(jdbcTemplate);
 

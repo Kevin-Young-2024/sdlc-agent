@@ -36,23 +36,32 @@ public class ApprovalSweeper {
 
     private final ApprovalThreadRepository repository;
     private final ApprovalOwnership ownership;
+    private final ApprovalDecisionStore decisionStore;
     private final WriteProperties props;
     private final Clock clock;
 
     @org.springframework.beans.factory.annotation.Autowired
     public ApprovalSweeper(ApprovalThreadRepository repository,
                            ApprovalOwnership ownership,
+                           ApprovalDecisionStore decisionStore,
                            WriteProperties props) {
-        this(repository, ownership, props, Clock.systemUTC());
+        this(repository, ownership, decisionStore, props, Clock.systemUTC());
     }
 
     /** 供测试注入固定时钟，避免依赖真实时间流逝 */
     ApprovalSweeper(ApprovalThreadRepository repository, ApprovalOwnership ownership,
-                    WriteProperties props, Clock clock) {
+                    ApprovalDecisionStore decisionStore, WriteProperties props, Clock clock) {
         this.repository = repository;
         this.ownership = ownership;
+        this.decisionStore = decisionStore;
         this.props = props;
         this.clock = clock;
+    }
+
+    /** 旧测试构造器：不关心幂等记录清理时传 null 即可 */
+    ApprovalSweeper(ApprovalThreadRepository repository, ApprovalOwnership ownership,
+                    WriteProperties props, Clock clock) {
+        this(repository, ownership, null, props, clock);
     }
 
     @Scheduled(
@@ -73,6 +82,9 @@ public class ApprovalSweeper {
      * 归属绑定会永久残留（内存态，重启才能清）。
      */
     int sweepNow() {
+        // 幂等记录的清理不能挂在"有待审批过期记录"分支里：
+        // 没有僵尸断点时，过期的决策记录同样会无限堆积。
+        sweepDecisions();
         Duration ttl = ttl();
         Instant cutoff = clock.instant().minus(ttl);
 
@@ -88,6 +100,22 @@ public class ApprovalSweeper {
 
         log.info("回收僵尸审批断点 {} 个（超过有效期 {}）", deleted, ttl);
         return deleted;
+    }
+
+    /**
+     * 幂等记录单独按自己的保留期清理：它比待审批记录活得久一点，
+     * 才能在客户端重试时返回首次结果。过期后 token 也早已失效，留着没有意义。
+     */
+    private void sweepDecisions() {
+        if (decisionStore == null) {
+            return;
+        }
+        int minutes = props.getDecisionRetentionMinutes();
+        Duration retention = minutes > 0 ? Duration.ofMinutes(minutes) : FALLBACK_TTL;
+        int removed = decisionStore.deleteOlderThan(clock.instant().minus(retention));
+        if (removed > 0) {
+            log.info("回收过期审批决策幂等记录 {} 条", removed);
+        }
     }
 
     Duration ttl() {

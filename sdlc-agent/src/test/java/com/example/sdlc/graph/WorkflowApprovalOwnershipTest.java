@@ -56,6 +56,8 @@ class WorkflowApprovalOwnershipTest {
     private ApprovalThreadRepository pendingRepository;
     @Mock
     private WorkflowLease lease;
+    @Mock
+    private ApprovalDecisionStore decisionStore;
     private WorkflowApprovalController controller;
 
     @BeforeEach
@@ -67,10 +69,11 @@ class WorkflowApprovalOwnershipTest {
         // 本组用例只关心归属拦截，租约默认总是抢到；租约本身的并发语义见 WorkflowLeaseTest
         lenient().when(lease.tryAcquire(any(), any()))
                 .thenReturn(Optional.of(new WorkflowLease.Handle("k", "o", java.time.Duration.ofMinutes(1))));
+        lenient().when(lease.heartbeat(any())).thenReturn(WorkflowLease.LeaseSession.noop());
         controller = new WorkflowApprovalController(
                 graph, registry, analysisService,
                 new RequestIdentity(props, new IdentitySignatureVerifier(props)),
-                ownership, sessionOwnership, pendingRepository, lease, writeProps());
+                ownership, sessionOwnership, pendingRepository, decisionStore, lease, writeProps());
     }
 
     @Test
@@ -88,7 +91,7 @@ class WorkflowApprovalOwnershipTest {
         ownership.bind("t-1", "alice");
 
         assertThatThrownBy(() -> controller.decide(
-                "t-1", new WorkflowApprovalController.DecideRequest("approved", null), null, null, "bob", null))
+                "t-1", new WorkflowApprovalController.DecideRequest("approved", null), null, null, "bob", null, null))
                 .isInstanceOf(ForbiddenException.class);
         verify(graph, never()).updateState(any(RunnableConfig.class), anyMap());
     }
