@@ -82,9 +82,12 @@ if [ "${1:-}" = "--check" ]; then
     echo "AGENT_SIGNING_KEYS = (未设置 → 单密钥模式，沿用 IDENTITY_SIGNING_SECRET)"
   fi
   echo "--- 非对称验签与 JWKS ---"
-  echo "AGENT_VERIFICATION_KEYS = ${AGENT_VERIFICATION_KEYS:+(已配置)}"
+  echo "AGENT_VERIFICATION_KEYS  = ${AGENT_VERIFICATION_KEYS:+(已配置)}"
+  echo "AGENT_LOCAL_PRIVATE_KEY  = ${AGENT_LOCAL_PRIVATE_KEY:+(已配置 → 派生公钥加入验签环与 JWKS)}"
+  echo "AGENT_LOCAL_PRIVATE_KID  = ${AGENT_LOCAL_PRIVATE_KID:-local (默认)}"
   echo "AGENT_JWKS_ENABLED       = ${AGENT_JWKS_ENABLED:-true}"
-  echo "JWKS 端点               = /.well-known/jwks.json"
+  echo "AGENT_JWKS_CACHE_SECONDS = ${AGENT_JWKS_CACHE_SECONDS:-300 (Cache-Control max-age 与服务端缓存)}"
+  echo "JWKS 端点               = /.well-known/jwks.json（ETag / If-None-Match → 304）"
   exit 0
 fi
 

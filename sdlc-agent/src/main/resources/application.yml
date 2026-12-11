@@ -109,7 +109,11 @@ app:
         # 网关改用私钥签发时配这里；HMAC 与非对称可并存，按 kid 选验签方式。
         verification-keys: ${AGENT_VERIFICATION_KEYS:}
         jwks-enabled: ${AGENT_JWKS_ENABLED:true}
+        # 配置本地 RSA 私钥（PKCS#8 Base64 或 ENV:变量名）后，由它派生公钥加入验签环与 JWKS
         local-private-key: ${AGENT_LOCAL_PRIVATE_KEY:}
+        local-private-kid: ${AGENT_LOCAL_PRIVATE_KID:local}
+        # JWKS 的 Cache-Control max-age 与服务端缓存秒数；配置串变化会让缓存立即失效
+        jwks-cache-seconds: ${AGENT_JWKS_CACHE_SECONDS:300}
         # 仅裸请求头模式生效：缺失身份头时落为匿名，或强制要求
         require-identity: ${AGENT_REQUIRE_IDENTITY:false}
         anonymous-user: ${AGENT_ANONYMOUS_USER:anonymous}

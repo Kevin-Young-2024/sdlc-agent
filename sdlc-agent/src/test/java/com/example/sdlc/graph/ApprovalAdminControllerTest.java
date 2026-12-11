@@ -29,6 +29,7 @@ class ApprovalAdminControllerTest {
 
     private final List<String> threads = new ArrayList<>();
     private ApprovalAdminController controller;
+    private ApprovalAdminAudit audit;
 
     @BeforeEach
     void setUp() {
@@ -37,7 +38,9 @@ class ApprovalAdminControllerTest {
         RequestIdentity identity = new RequestIdentity(identityProps, null);
         WriteProperties props = new WriteProperties();
         props.setAdminUsers(List.of("admin-1"));
-        controller = new ApprovalAdminController(jdbcTemplate, identity, props);
+        audit = new ApprovalAdminAudit(jdbcTemplate);
+        controller = new ApprovalAdminController(jdbcTemplate, identity, props, audit);
+        jdbcTemplate.update("DELETE FROM approval_admin_audit");
     }
 
     @AfterEach
@@ -80,10 +83,53 @@ class ApprovalAdminControllerTest {
         identityProps.setSignatureRequired(false);
         WriteProperties props = new WriteProperties();
         ApprovalAdminController closed = new ApprovalAdminController(
-                jdbcTemplate, new RequestIdentity(identityProps, null), props);
+                jdbcTemplate, new RequestIdentity(identityProps, null), props, audit);
         assertThatThrownBy(() -> closed.list("admin-1", null, null, null))
                 .isInstanceOf(ForbiddenException.class)
                 .hasMessageContaining("无权");
+    }
+
+    @Test
+    void 撤销写入独立事务审计且响应带auditId() {
+        String pending = reserve("alice", "IN_PROGRESS");
+
+        Map<String, Object> out = controller.abandon(pending, pending, "admin-1", null, null, null);
+        String auditId = (String) out.get("auditId");
+
+        assertThat(auditId).isNotBlank();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM approval_admin_audit WHERE audit_id = ? AND action = 'ABANDON'"
+                        + " AND outcome = 'OK' AND actor = 'admin-1'", Integer.class, auditId))
+                .isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM approval_admin_audit WHERE audit_id = ?", Integer.class, auditId))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void 越权访问也被记为DENIED() {
+        assertThatThrownBy(() -> controller.list("bob", null, null, null))
+                .isInstanceOf(ForbiddenException.class);
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM approval_admin_audit WHERE actor = 'bob'"
+                        + " AND outcome = 'DENIED' AND action = 'LIST'", Integer.class))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void 白名单为空时的拒绝也进审计() {
+        IdentityProperties identityProps = new IdentityProperties();
+        identityProps.setSignatureRequired(false);
+        WriteProperties props = new WriteProperties();
+        ApprovalAdminController closed = new ApprovalAdminController(
+                jdbcTemplate, new RequestIdentity(identityProps, null), props, audit);
+
+        assertThatThrownBy(() -> closed.list("admin-1", null, null, null))
+                .isInstanceOf(ForbiddenException.class);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM approval_admin_audit WHERE outcome = 'DENIED'", Integer.class))
+                .isEqualTo(1);
     }
 
     @Test

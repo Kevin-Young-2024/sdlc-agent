@@ -46,6 +46,7 @@ public class RepositoryWriteTools {
             @ToolParam(description = "文件相对路径，例如 src/main/java/com/example/Foo.java") String path,
             @ToolParam(description = "完整文件内容") String content,
             @ToolParam(description = "改动理由，一句话") String reason) {
+        workspace.used();
 
         if (reason == null || reason.isBlank()) {
             return reject("reason 不能为空：说明为什么改这个文件");
@@ -81,6 +82,7 @@ public class RepositoryWriteTools {
             @ToolParam(description = "要被替换的原文，必须唯一匹配，含足够上下文") String oldText,
             @ToolParam(description = "替换后的新文本，空字符串表示删除这段") String newText,
             @ToolParam(description = "改动理由，一句话") String reason) {
+        workspace.used();
 
         if (reason == null || reason.isBlank()) {
             return reject("reason 不能为空");
@@ -132,6 +134,7 @@ public class RepositoryWriteTools {
     public String deleteFile(
             @ToolParam(description = "文件相对路径") String path,
             @ToolParam(description = "删除理由，一句话") String reason) {
+        workspace.used();
 
         if (reason == null || reason.isBlank()) {
             return reject("reason 不能为空");
@@ -160,6 +163,7 @@ public class RepositoryWriteTools {
             @ToolParam(description = "源文件相对路径") String from,
             @ToolParam(description = "目标相对路径") String to,
             @ToolParam(description = "移动理由，一句话") String reason) {
+        workspace.used();
 
         if (reason == null || reason.isBlank()) {
             return reject("reason 不能为空");
@@ -190,6 +194,7 @@ public class RepositoryWriteTools {
     @Tool(description = "读取沙箱内文件内容，用于修改前确认原文。超过 100KB 会截断。")
     public String readFile(
             @ToolParam(description = "文件相对路径") String path) {
+        workspace.used();
 
         try {
             Path target = guard.resolveForWrite(path);
@@ -215,6 +220,7 @@ public class RepositoryWriteTools {
     @Tool(description = "列出沙箱内目录结构，用于确认文件位置。传空字符串表示项目根目录。")
     public String listDirectory(
             @ToolParam(description = "目录相对路径，空字符串表示根目录") String path) {
+        workspace.used();
 
         String rel = path == null ? "" : path.replace('\\', '/').trim();
         if (rel.equals(".")) {

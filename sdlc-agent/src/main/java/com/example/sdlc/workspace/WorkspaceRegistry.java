@@ -57,7 +57,7 @@ public class WorkspaceRegistry {
 
     public ManagedWorkspace create() {
         WorkspaceSandbox sandbox = WorkspaceSandbox.create(mainRepo, props);
-        ManagedWorkspace ws = new ManagedWorkspace(sandbox, props);
+        ManagedWorkspace ws = new ManagedWorkspace(sandbox, props, () -> touch(sandbox.dir()));
         workspaces.put(ws.id(), ws);
         touch(ws.dir());
         return ws;
@@ -76,6 +76,11 @@ public class WorkspaceRegistry {
         ManagedWorkspace ws = get(id);
         ws.destroy();
         workspaces.remove(id);
+        try {
+            Files.deleteIfExists(activityFile(id));
+        } catch (IOException e) {
+            log.warn("删除沙箱活跃标记失败 {}: {}", id, e.getMessage());
+        }
     }
 
     public int activeCount() {
@@ -218,7 +223,7 @@ public class WorkspaceRegistry {
         }
         String branch = props.getGit().getBranchPrefix() + id;
         WorkspaceSandbox sandbox = WorkspaceSandbox.reattach(mainRepo, props, id, branch, baseRef);
-        ManagedWorkspace ws = new ManagedWorkspace(sandbox, props);
+        ManagedWorkspace ws = new ManagedWorkspace(sandbox, props, () -> touch(sandbox.dir()));
         workspaces.put(id, ws);
         touch(ws.dir());
         return ws;

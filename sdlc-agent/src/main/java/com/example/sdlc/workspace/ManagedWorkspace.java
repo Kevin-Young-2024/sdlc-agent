@@ -36,6 +36,7 @@ public class ManagedWorkspace {
     private final SandboxPathGuard guard;
     private final SessionBudget budget;
     private final WriteProperties props;
+    private final Runnable onUse;
     private final Instant createdAt = Instant.now();
 
     private volatile State state = State.CREATED;
@@ -44,19 +45,44 @@ public class ManagedWorkspace {
     private volatile boolean pushed;
 
     public ManagedWorkspace(WorkspaceSandbox sandbox, WriteProperties props) {
+        this(sandbox, props, null);
+    }
+
+    /**
+     * @param onUse 每次真正使用沙箱时触发（通常由注册表写活跃度标记）。
+     *              放在这里而不是注册表的 get()，是为了覆盖"直接拿到 ManagedWorkspace 再操作"的旁路：
+     *              否则只有 create/get/reattach 刷新标记，长时间写文件的会话反而会被当成僵尸回收。
+     */
+    public ManagedWorkspace(WorkspaceSandbox sandbox, WriteProperties props, Runnable onUse) {
         this.sandbox = sandbox;
         this.guard = new SandboxPathGuard(sandbox.dir(), props.getAllowedExtensions());
         this.budget = new SessionBudget(
                 props.getMaxFilesPerSession(), props.getMaxLinesPerFile(), props.getMaxFileBytes());
         this.props = props;
+        this.onUse = onUse;
+    }
+
+    /** 包内可见：状态机与写工具的每个入口都调一次。刷新标记失败不能让业务操作失败 */
+    void used() {
+        if (onUse == null) {
+            return;
+        }
+        try {
+            onUse.run();
+        } catch (RuntimeException e) {
+            org.slf4j.LoggerFactory.getLogger(ManagedWorkspace.class)
+                    .warn("刷新沙箱活跃标记失败 {}: {}", sandbox.id(), e.getMessage());
+        }
     }
 
     public RepositoryWriteTools tools() {
+        used();
         return new RepositoryWriteTools(this);
     }
 
     /** 写操作前的状态检查：PENDING 之后必须驳回才能改 */
     public void ensureWritable() {
+        used();
         if (state == State.PENDING) {
             throw WorkspaceException.rejected(
                     "变更集已冻结等待审批，此时不能再改文件。需要继续修改请先驳回（POST /reject）。");
@@ -68,6 +94,7 @@ public class ManagedWorkspace {
 
     /** 冻结变更集进入待审批 */
     public ChangeSet freeze() {
+        used();
         ChangeSet cs = sandbox.collect();
         if (cs.isEmpty()) {
             throw WorkspaceException.rejected("没有任何改动，无法提交审批");
@@ -89,10 +116,12 @@ public class ManagedWorkspace {
 
     /** 重新采集但不改状态，用于查看最新改动 */
     public ChangeSet peek() {
+        used();
         return sandbox.collect();
     }
 
     public void reject() {
+        used();
         if (state != State.PENDING && state != State.APPROVED) {
             throw WorkspaceException.rejected("当前状态 " + state + " 没有待审批的变更集");
         }
@@ -103,6 +132,7 @@ public class ManagedWorkspace {
 
     /** 审批：发放一次性 token，绑定当前 diff 指纹 */
     public Approval approve() {
+        used();
         if (state != State.PENDING || pending == null) {
             throw WorkspaceException.rejected("没有待审批的变更集");
         }
@@ -116,6 +146,7 @@ public class ManagedWorkspace {
 
     /** 提交前校验：token、有效期、diff 指纹是否还是审批时那一版 */
     public void verifyApproval(String token) {
+        used();
         if (state != State.APPROVED || approval == null) {
             throw WorkspaceException.rejected("尚未审批，不能提交");
         }
@@ -133,18 +164,22 @@ public class ManagedWorkspace {
     }
 
     public void markCommitted() {
+        used();
         this.state = State.COMMITTED;
     }
 
     public void markPushed() {
+        used();
         this.pushed = true;
     }
 
     public boolean isPushed() {
+        used();
         return pushed;
     }
 
     public void destroy() {
+        used();
         sandbox.destroy();
     }
 

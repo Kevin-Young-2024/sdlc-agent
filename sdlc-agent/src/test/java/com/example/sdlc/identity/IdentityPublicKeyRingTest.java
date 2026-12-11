@@ -99,6 +99,51 @@ class IdentityPublicKeyRingTest {
     }
 
     @Test
+    void P384使用ES384验签且JWKS标注正确() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
+        generator.initialize(384);
+        KeyPair pair = generator.generateKeyPair();
+        IdentityPublicKeyRing ring = IdentityPublicKeyRing.of(Map.of("ec-384", publicBase64(pair)));
+
+        String payload = "alice\n1765000002";
+        ring.verify("ec-384", payload, sign("SHA384withECDSA", pair, payload));
+
+        Map<String, Object> jwk = ring.jwks().get(0);
+        assertThat(jwk).containsEntry("alg", "ES384").containsEntry("crv", "P-384");
+        assertThat(Base64.getUrlDecoder().decode((String) jwk.get("x"))).hasSize(48);
+        assertThat(Base64.getUrlDecoder().decode((String) jwk.get("y"))).hasSize(48);
+    }
+
+    @Test
+    void P521使用ES512验签且坐标补足66字节() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
+        generator.initialize(521);
+        KeyPair pair = generator.generateKeyPair();
+        IdentityPublicKeyRing ring = IdentityPublicKeyRing.of(Map.of("ec-521", publicBase64(pair)));
+
+        String payload = "bob\n1765000003";
+        ring.verify("ec-521", payload, sign("SHA512withECDSA", pair, payload));
+
+        Map<String, Object> jwk = ring.jwks().get(0);
+        assertThat(jwk).containsEntry("alg", "ES512").containsEntry("crv", "P-521");
+        assertThat(Base64.getUrlDecoder().decode((String) jwk.get("x"))).hasSize(66);
+        assertThat(Base64.getUrlDecoder().decode((String) jwk.get("y"))).hasSize(66);
+    }
+
+    @Test
+    void P256坐标不足32字节时补零() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
+        generator.initialize(256);
+        for (int i = 0; i < 8; i++) {
+            KeyPair pair = generator.generateKeyPair();
+            Map<String, Object> jwk = IdentityPublicKeyRing
+                    .of(Map.of("ec", publicBase64(pair))).jwks().get(0);
+            assertThat(Base64.getUrlDecoder().decode((String) jwk.get("x"))).hasSize(32);
+            assertThat(Base64.getUrlDecoder().decode((String) jwk.get("y"))).hasSize(32);
+        }
+    }
+
+    @Test
     void 非法公钥配置直接报错而不是静默忽略() {
         assertThatThrownBy(() -> IdentityPublicKeyRing.of(Map.of("bad", "not-base64!!!")))
                 .isInstanceOf(IllegalStateException.class)

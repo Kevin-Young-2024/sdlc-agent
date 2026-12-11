@@ -158,6 +158,37 @@ class WorkspaceOrphanCleanupTest extends GitTestBase {
     }
 
     @Test
+    void 直接操作ManagedWorkspace的旁路也会刷新标记() throws IOException {
+        WorkspaceRegistry registry = registry(Set.of());
+        ManagedWorkspace ws = registry.create();
+        Path marker = workspaceRoot().resolve(WorkspaceRegistry.ACTIVITY_DIR).resolve(ws.id());
+        Instant stale = Instant.now().minus(java.time.Duration.ofDays(10));
+        Files.writeString(marker, stale.toString(), StandardCharsets.UTF_8);
+
+        // 不走 registry.get()，直接拿沙箱对象写文件：这是 P13 标记方案漏掉的旁路
+        ws.tools().writeFile("activity-check.md", "hello", "验证活跃标记");
+        Instant afterTools = Instant.parse(Files.readString(marker, StandardCharsets.UTF_8).trim());
+        assertThat(afterTools).isAfter(stale);
+
+        Files.writeString(marker, stale.toString(), StandardCharsets.UTF_8);
+        ws.peek(); // 状态机入口
+        assertThat(Instant.parse(Files.readString(marker, StandardCharsets.UTF_8).trim()))
+                .isAfter(stale);
+    }
+
+    @Test
+    void 显式移除沙箱时同步删除活跃标记() throws IOException {
+        WorkspaceRegistry registry = registry(Set.of());
+        ManagedWorkspace ws = registry.create();
+        Path marker = workspaceRoot().resolve(WorkspaceRegistry.ACTIVITY_DIR).resolve(ws.id());
+        assertThat(Files.isRegularFile(marker)).isTrue();
+
+        registry.remove(ws.id());
+
+        assertThat(Files.isRegularFile(marker)).isFalse();
+    }
+
+    @Test
     void 只清理ws前缀的目录() throws IOException {
         WorkspaceSandbox sandbox = newSandbox();
         age(sandbox.dir(), java.time.Duration.ofDays(10));

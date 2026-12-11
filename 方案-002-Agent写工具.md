@@ -799,7 +799,10 @@ X-User-Kid: k2                             # 网关新增一个头，签名算�
 
 测试：新增 **28 个用例**（租约 6、僵尸回收 4、密钥轮换 11、孤儿回收 6、归属拦截补 1），分三批执行（重 git 用例单独跑以避免超时），全套 **259 个通过**（254 执行 + 5 集成跳过）。
 
-### 25.8 仍未覆盖
+### 25.8 仍未覆盖（P14 已全部补完）
+
+> 状态（2026-12-11）：前两项由 P12 补齐（第 26 节），后两项由 P13 补齐（第 27 节）；
+> P13 自己在这两项上留下的收尾缺口由 P14 补完，见第 28 节。
 
 - 租约是**库内弱锁**：跨机房高延迟下，5 分钟租约可能不足以覆盖一次慢恢复；也没有续期心跳，超长恢复仍可能被抢占；
 - 租约键在成功后不保留，没有"决策幂等表"：同一决策被重放会被判 409，但客户端无法据此区分"上次成功了"还是"别人正在处理"；
@@ -1003,10 +1006,123 @@ ThreadLocal；`CodeNode` / `SelfReviewNode` / `ApprovalNode` 在不可逆动作�
 | `decisionRetention=10 < approvalTtl=30` 启动 | 拒绝启动，给出同时调整两个变量的提示 |
 | 缺 `APPROVAL_DECISION_KEY` 启动 | 拒绝启动，提示设置环境变量 |
 
-### 27.8 仍未覆盖
+### 27.8 仍未覆盖（P14 已全部补完）
+
+> 状态（2026-12-11）：下列 5 项已在 P14 全部落地，设计与实测见第 28 节。
 
 - 非对称只做验签，本服务不签发身份 token；`local-private-key` 配置项预留但未接入 JWKS 的私钥派生逻辑；
 - JWKS 端点无缓存与 `Cache-Control`，对端每次请求都会重新解析公钥配置（成本很低，但高 QPS 下可加缓存）；
 - 管理接口没有操作审计日志，撤销动作只在响应里带 warning，若要追责需在对端网关记录；
 - 活跃度标记只在 `WorkspaceRegistry` 的几个入口写，直接操作 `ManagedWorkspace` 的旁路不会刷新标记；
 - EC 验签的 JWKS 按曲线字段大小补零，自定义曲线未测。
+
+---
+
+## 28. P14：补完 25.8 两项的收尾缺口（2026-12-11）
+
+按"先做 25.8 那两项"的顺序，本轮先把**沙箱活跃度**与**非对称签名/JWKS**这两组在 P13 留下的
+收尾缺口补实，再补 27.8 剩余的管理审计。25.8 的 4 项至此全部闭环（前两项见第 26 节）。
+
+### 28.1 沙箱活跃标记：从"三个入口"到"所有使用入口"（27.8 第 4 项）
+
+P13 把判决依据从目录 mtime 换成 `.activity/{id}` 标记文件，但写标记只发生在
+`WorkspaceRegistry.create / get / reattach`。**直接拿到 `ManagedWorkspace` 再操作的旁路不刷新标记**：
+一个长时间写文件的会话反而会被当成僵尸回收。
+
+现在把刷新能力下沉到沙箱对象本身：`ManagedWorkspace` 持有一个 `Runnable onUse`（由注册表注入），
+状态机的每个入口（`tools / ensureWritable / freeze / peek / reject / approve / verifyApproval /
+markCommitted / markPushed / isPushed / destroy`）都调一次；`RepositoryWriteTools` 的 6 个工具方法
+也在方法开头调一次。刷新失败只记日志，不让业务操作失败。`remove()` 同步删标记，避免 `.activity/` 无限增长。
+
+标记仍放在沙箱目录**外**的同级隐藏目录：写进 worktree 根目录会被 `collect()` 的 `git add -A`
+当成交付内容，并破坏审批绑定的 diff 指纹。
+
+### 28.2 本地私钥不再是"预留未接入"（27.8 第 1 项）
+
+`IdentityPublicKeyRing.resolve()` 现在会读 `local-private-key`（裸 Base64 / PEM / `ENV:变量名`），
+从 PKCS#8 RSA 私钥取出 modulus 与 publicExponent 构造公钥，用 `local-private-kid`（默认 `local`）
+作为 kid 加入验签环，**同时发布到 JWKS**。于是这个配置项真正生效：既能验该私钥签出的请求，也能让对端核对公钥。
+
+三条 fail-closed 规则：
+
+- `local-private-kid` 为空 → 报错；
+- kid 与 `verification-keys` 冲突 → 报错，不静默覆盖；
+- EC 私钥 → 明确报错要求改用 `verification-keys` 配公钥。PKCS#8 EC 私钥里只有标量 d，
+  JDK 没有从它算回公钥点的公开 API；与其让配置静默失效，不如把话说清楚。
+
+"本服务不签发身份 token"保持不变：私钥只用于派生公钥，签发仍在网关。让服务同时持有签发能力
+会扩大攻击面，这是设计选择而非缺口。
+
+### 28.3 JWKS 缓存、Cache-Control 与 ETag（27.8 第 2 项）
+
+`JwksController` 现在按**配置指纹**（verification-keys + local-private-key + kid）缓存解析结果，
+配置串一变立即失效，另有 `jwks-cache-seconds`（默认 300）兜底 TTL。响应带
+`Cache-Control: public,max-age=N` 与内容寻址的强 ETag（keys 的 SHA-256），
+`If-None-Match` 命中返回 **304**（支持 `*` 与弱校验 `W/...`）。
+
+两个细节：解析失败返回空 keys 且**不写缓存**，环境变量改好后下一个请求就可见；
+304 也带 ETag 与 Cache-Control，不回 body。
+
+### 28.4 EC 曲线按强度选算法（27.8 第 5 项）
+
+原来验签固定 `SHA256withECDSA`、JWKS 固定 `ES256`/`P-256`，P-384 网关用 ES384 签的请求**永远验不过**，
+且不报错。现在按曲线字段大小统一映射：
+
+| 位数 | 曲线 | JWK alg | 验签算法 | 坐标字节 |
+| --- | --- | --- | --- | --- |
+| 256 | P-256 | ES256 | SHA256withECDSA | 32 |
+| 384 | P-384 | ES384 | SHA384withECDSA | 48 |
+| 521 | P-521 | ES512 | SHA512withECDSA | 66 |
+
+未知曲线直接报错（fail-closed），坐标补零改为按曲线字节数右对齐，超长输入截断高位而不是越界。
+
+### 28.5 管理接口操作审计（27.8 第 3 项）
+
+新增 `approval_admin_audit` 表与 `ApprovalAdminAudit`：记录 actor / action / threadId / idemKey /
+outcome / detail / 时间，覆盖 `LIST`、`ABANDON` 的成功、**失败**以及**越权被拒**（含身份解析失败）。
+响应带 `auditId`。撤销成功、撤销无目标、白名单拒绝都各有记录，便于追责与发现白名单被探测。
+
+写入走 `PROPAGATION_REQUIRES_NEW` 独立事务——P12 的教训在这里同样适用：审计不能依赖外围事务。
+审计失败只记日志并返回 null，不让管理操作本身失败。审计保留期 30 天，由 `@Scheduled` 周期清理，
+避免表无界增长（清理同样走独立事务）。
+
+### 28.6 一个实测才看清的边界：H2 文件库 + 强杀进程
+
+真实验证时发现：审计日志打印成功、响应里也有 `auditId`，但**停机后查库 0 行**。
+这与 P12 踩过的"响应返回了但没落盘"长得一模一样，所以一路查到底：
+
+1. 用 `AUTO_SERVER=TRUE` 在应用运行时从**另一个进程**连库，能查到刚写入的那一行
+   → 独立事务确实提交了，代码没问题；
+2. 依次试 `WRITE_DELAY=0`、去掉 `DB_CLOSE_DELAY=-1`、在写入后执行 H2 `CHECKPOINT`，
+   强杀后仍然 0 行 → 与这些参数无关；
+3. 结论是 **H2 文件库在进程异常终止时恢复，会丢弃最后一个未 clean-shutdown 的 chunk**。
+   本机验证用 `TaskStop` 强杀，正好每次都命中；生产外置数据库（PostgreSQL/MySQL）没有这个行为。
+
+因此回退了无效的 `CHECKPOINT` 加固，不留"看起来有用但实测无效"的代码。
+**审计的落盘保证以"运行中跨进程可见 + 独立事务"为准**；若要在本机 H2 上做跨重启追责验证，
+应走优雅停机或改用 AUTO_SERVER 实时查询，而不是拿强杀后的查库结果当判据。
+
+### 28.7 验证
+
+纯单测与集成测试共新增 **31 个用例**（活跃标记旁路 2、本地私钥 6、JWKS 缓存 5、EC 曲线 3、
+审计组件 3、管理接口审计 3，另含已有测试的构造调整），全套分三批 **326 个通过**
+（280 + 31 + 15，5 个集成跳过）。
+
+真实启动（签名模式开启、本地 RSA 私钥配置）：
+
+| 场景 | 结果 |
+| --- | --- |
+| `/.well-known/jwks.json` | 200，`Cache-Control: max-age=300, public` + ETag |
+| JWKS 内容 | `kid=local-1 / kty=RSA / alg=RS256 / n / e`，无私钥字段 |
+| `If-None-Match` 带该 ETag | **304**，无 body |
+| 私钥签名 + `X-User-Kid: local-1` 访问管理接口 | 200，返回 `auditId` |
+| 合法私钥签名的非管理员 | 403，审计记 `DENIED` |
+| AUTO_SERVER 实时查 `approval_admin_audit` | 能查到刚写入的 `LIST/OK` 行 |
+| 强杀后查库 | 0 行（见 28.6，H2 恢复行为） |
+
+### 28.8 仍未覆盖
+
+- 本机 H2 文件库在**强杀**下会丢最后一批已提交写入；要严谨的跨重启审计需外置数据库或优雅停机；
+- JWKS 缓存是进程内的，多实例部署下各实例各自缓存（配置指纹一致，内容相同，不影响正确性）；
+- 审计表只有写入与清理，没有查询端点；追责目前靠直接查库或日志；
+- 非对称仍只验签，服务不签发身份 token；EC 私钥派生公钥未支持（明确报错引导配公钥）。

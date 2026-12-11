@@ -90,3 +90,19 @@ CREATE TABLE IF NOT EXISTS approval_decision (
 
 CREATE INDEX IF NOT EXISTS idx_approval_decision_created
     ON approval_decision (created_at);
+
+-- 审批管理操作审计。撤销 IN_PROGRESS 是危险动作（等于放开二次推进），
+-- 连被拒绝的访问尝试也记录下来，便于追责与发现白名单被探测。
+CREATE TABLE IF NOT EXISTS approval_admin_audit (
+    audit_id   VARCHAR(64)  NOT NULL PRIMARY KEY,
+    actor      VARCHAR(128) NOT NULL,
+    action     VARCHAR(32)  NOT NULL,
+    thread_id  VARCHAR(128),
+    idem_key   VARCHAR(128),
+    outcome    VARCHAR(32)  NOT NULL,
+    detail     VARCHAR(500),
+    created_at TIMESTAMP(9) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_approval_admin_audit_created
+    ON approval_admin_audit (created_at);

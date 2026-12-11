@@ -39,12 +39,22 @@ public class ApprovalAdminController {
     private final JdbcTemplate jdbcTemplate;
     private final RequestIdentity identity;
     private final WriteProperties props;
+    /** 可为 null（测试构造）：审计组件缺省时不阻断管理操作 */
+    private final ApprovalAdminAudit audit;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public ApprovalAdminController(JdbcTemplate jdbcTemplate, RequestIdentity identity,
-                                   WriteProperties props) {
+                                   WriteProperties props, ApprovalAdminAudit audit) {
         this.jdbcTemplate = jdbcTemplate;
         this.identity = identity;
         this.props = props;
+        this.audit = audit;
+    }
+
+    /** 供测试/无审计组件的环境构造 */
+    public ApprovalAdminController(JdbcTemplate jdbcTemplate, RequestIdentity identity,
+                                   WriteProperties props) {
+        this(jdbcTemplate, identity, props, null);
     }
 
     @GetMapping
@@ -53,14 +63,18 @@ public class ApprovalAdminController {
             @RequestHeader(value = IdentitySignatureVerifier.TIMESTAMP_HEADER, required = false) String timestamp,
             @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature,
             @RequestHeader(value = IdentitySignatureVerifier.KID_HEADER, required = false) String kid) {
-        requireAdmin(userId, timestamp, signature, kid);
+        String actor = requireAdmin(userId, timestamp, signature, kid, "LIST", null, null);
         List<Map<String, Object>> items = jdbcTemplate.query(LIST_SQL, (rs, n) -> Map.of(
                 "threadId", rs.getString("thread_id"),
                 "idemKey", rs.getString("idem_key"),
                 "owner", rs.getString("owner"),
                 "decision", rs.getString("decision"),
                 "createdAt", rs.getTimestamp("created_at").toInstant().toString()));
-        return Map.of("count", jdbcTemplate.queryForObject(COUNT_SQL, Integer.class), "items", items);
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("count", jdbcTemplate.queryForObject(COUNT_SQL, Integer.class));
+        out.put("items", items);
+        putAuditId(out, audit == null ? null : audit.record(actor, "LIST", null, null, "OK", null));
+        return out;
     }
 
     /**
@@ -78,22 +92,49 @@ public class ApprovalAdminController {
             @RequestHeader(value = IdentitySignatureVerifier.TIMESTAMP_HEADER, required = false) String timestamp,
             @RequestHeader(value = IdentitySignatureVerifier.SIGNATURE_HEADER, required = false) String signature,
             @RequestHeader(value = IdentitySignatureVerifier.KID_HEADER, required = false) String kid) {
-        requireAdmin(userId, timestamp, signature, kid);
+        String actor = requireAdmin(userId, timestamp, signature, kid, "ABANDON", threadId, idemKey);
         int deleted = jdbcTemplate.update(
                 "DELETE FROM approval_decision WHERE thread_id = ? AND idem_key = ? AND status = 'IN_PROGRESS'",
                 threadId, idemKey);
         if (deleted == 0) {
+            if (audit != null) {
+                audit.record(actor, "ABANDON", threadId, idemKey, "FAILED", "没有可撤销的 IN_PROGRESS 决策");
+            }
             throw new IllegalStateException("没有可撤销的 IN_PROGRESS 决策: " + threadId + " / " + idemKey);
         }
-        return Map.of("threadId", threadId, "abandoned", true,
-                "warning", "已允许该幂等键重试，请确认原流程确已停止");
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("threadId", threadId);
+        out.put("abandoned", true);
+        out.put("warning", "已允许该幂等键重试，请确认原流程确已停止");
+        putAuditId(out, audit == null ? null : audit.record(actor, "ABANDON", threadId, idemKey,
+                "OK", "撤销 IN_PROGRESS 占位"));
+        return out;
     }
 
-    private void requireAdmin(String userId, String timestamp, String signature, String kid) {
-        String owner = IdentityHeaders.of(userId, timestamp, signature, kid).resolve(identity);
+    private String requireAdmin(String userId, String timestamp, String signature, String kid,
+                                String action, String threadId, String idemKey) {
+        String owner;
+        try {
+            owner = IdentityHeaders.of(userId, timestamp, signature, kid).resolve(identity);
+        } catch (ForbiddenException e) {
+            if (audit != null) {
+                audit.record("unknown", action, threadId, idemKey, "DENIED", "身份解析失败");
+            }
+            throw e;
+        }
         List<String> admins = props.getAdminUsers();
         if (admins == null || admins.isEmpty() || !admins.contains(owner)) {
+            if (audit != null) {
+                audit.record(owner, action, threadId, idemKey, "DENIED", "不在管理员白名单内");
+            }
             throw new ForbiddenException("无权访问审批管理接口");
+        }
+        return owner;
+    }
+
+    private static void putAuditId(Map<String, Object> out, String auditId) {
+        if (auditId != null) {
+            out.put("auditId", auditId);
         }
     }
 }
