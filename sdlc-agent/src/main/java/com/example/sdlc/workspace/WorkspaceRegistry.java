@@ -36,6 +36,12 @@ public class WorkspaceRegistry {
     /** 待审批断点查询，可为 null（不启用写工具审批时） */
     private final Supplier<Set<String>> pendingLookup;
     private static final String ALL = "\u0000all";
+    /**
+     * 活跃度标记存放目录名，与 ws-* 沙箱同级。
+     * 不能把标记写进 worktree 根目录：collect() 会 git add -A，
+     * 标记文件会被当成交付内容，还会破坏审批绑定的 diff 指纹。
+     */
+    static final String ACTIVITY_DIR = ".activity";
 
     public WorkspaceRegistry(WriteProperties props,
                              @Value("${app.repository.root:${user.dir}}") String repositoryRoot) {
@@ -53,6 +59,7 @@ public class WorkspaceRegistry {
         WorkspaceSandbox sandbox = WorkspaceSandbox.create(mainRepo, props);
         ManagedWorkspace ws = new ManagedWorkspace(sandbox, props);
         workspaces.put(ws.id(), ws);
+        touch(ws.dir());
         return ws;
     }
 
@@ -61,6 +68,7 @@ public class WorkspaceRegistry {
         if (ws == null) {
             throw new WorkspaceException("沙箱不存在: " + id, true);
         }
+        touch(ws.dir());
         return ws;
     }
 
@@ -86,8 +94,10 @@ public class WorkspaceRegistry {
      * 2. 没有对应的待审批断点（库里 approval_thread 还等着人决策）；
      * 3. 目录超过静默期未被触碰（{@code workspace-orphan-grace-minutes}，默认 2 小时）。
      *
-     * 用"目录 mtime"而不是"创建时间"：模型写文件、git 操作都会刷新 mtime，
-     * 一个正在被使用的沙箱不会因为建得早就被误删。
+     * 活跃度用显式的 {@code .last-used} 标记文件，而不是目录 mtime：
+     * 备份/同步工具会批量刷新目录 mtime，让一个几天没动过的僵尸目录看起来"刚刚还在用"，
+     * 从而一直逃过回收。标记文件只有本服务在真正触碰沙箱时写入，可信度高得多。
+     * 老目录没有标记文件时退回目录 mtime，保持升级兼容。
      */
     @PostConstruct
     void cleanupOrphans() {
@@ -107,6 +117,11 @@ public class WorkspaceRegistry {
                         GitCommand.Result r = GitCommand.run(
                                 mainRepo, "worktree", "remove", "--force", p.toString());
                         if (r.ok()) {
+                            try {
+                                Files.deleteIfExists(activityFile(p.getFileName().toString()));
+                            } catch (IOException ignored) {
+                                // 沙箱已删，遗留一个标记文件不影响正确性
+                            }
                             log.info("清理孤儿沙箱: {}", p.getFileName());
                         } else {
                             log.warn("孤儿沙箱清理失败: {} - {}", p.getFileName(), r.output().trim());
@@ -145,10 +160,47 @@ public class WorkspaceRegistry {
     }
 
     private boolean isOlderThan(Path dir, Instant cutoff) {
+        Instant lastUsed = lastUsed(dir);
+        return lastUsed != null && lastUsed.isBefore(cutoff);
+    }
+
+    /** 沙箱最后一次被本服务使用的时刻：优先标记文件，老目录退回 mtime */
+    private Instant lastUsed(Path dir) {
+        Path marker = activityFile(dir.getFileName().toString());
+        if (Files.isRegularFile(marker)) {
+            try {
+                String value = Files.readString(marker, java.nio.charset.StandardCharsets.UTF_8).trim();
+                return Instant.parse(value);
+            } catch (IOException | RuntimeException e) {
+                // 标记损坏时保守处理：当成刚用过，不删除
+                log.warn("沙箱活跃标记损坏，本轮保留 {}: {}", dir.getFileName(), e.getMessage());
+                return Instant.now();
+            }
+        }
         try {
-            return Files.getLastModifiedTime(dir).toInstant().isBefore(cutoff);
+            return Files.getLastModifiedTime(dir).toInstant();
         } catch (IOException e) {
-            return false;
+            return null;
+        }
+    }
+
+    private Path activityFile(String id) {
+        return Paths.get(props.getWorkspaceDir()).toAbsolutePath().normalize()
+                .resolve(ACTIVITY_DIR).resolve(id);
+    }
+
+    /** 每次真正使用沙箱时刷新标记。失败只记日志：标记写不进去不该让业务操作失败 */
+    private void touch(Path dir) {
+        if (dir == null) {
+            return;
+        }
+        try {
+            Path marker = activityFile(dir.getFileName().toString());
+            Files.createDirectories(marker.getParent());
+            Files.writeString(marker, Instant.now().toString(),
+                    java.nio.charset.StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            log.warn("刷新沙箱活跃标记失败 {}: {}", dir.getFileName(), e.getMessage());
         }
     }
 
@@ -168,6 +220,7 @@ public class WorkspaceRegistry {
         WorkspaceSandbox sandbox = WorkspaceSandbox.reattach(mainRepo, props, id, branch, baseRef);
         ManagedWorkspace ws = new ManagedWorkspace(sandbox, props);
         workspaces.put(id, ws);
+        touch(ws.dir());
         return ws;
     }
 

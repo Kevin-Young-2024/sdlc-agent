@@ -44,6 +44,7 @@ public class ApprovalNode implements AsyncNodeActionWithConfig, InterruptableAct
 
     @Override
     public CompletableFuture<Map<String, Object>> apply(OverAllState state, RunnableConfig config) {
+        com.example.sdlc.workspace.LeaseGuard.ensureHeld();
         String decision = state.value("approvalDecision", String.class).orElse("SKIPPED");
         if ("approved".equalsIgnoreCase(decision)) {
             return CompletableFuture.completedFuture(Map.of(

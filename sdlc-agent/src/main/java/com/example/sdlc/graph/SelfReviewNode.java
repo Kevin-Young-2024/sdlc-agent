@@ -45,6 +45,8 @@ public class SelfReviewNode implements NodeAction {
 
     @Override
     public Map<String, Object> apply(OverAllState state) throws Exception {
+        // 编译与模型自审都可能耗时，租约已丢时在这里停手
+        com.example.sdlc.workspace.LeaseGuard.ensureHeld();
         ChangeSet changes = (ChangeSet) state.value("changes").orElse(null);
         int round = state.value("reviewRound", 0);
 

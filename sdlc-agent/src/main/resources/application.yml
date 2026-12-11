@@ -75,8 +75,13 @@ app:
       # 僵尸审批断点的周期回收（毫秒）。只在启动时扫一次的话，长跑实例等于从不清理
       approval-sweep-interval-ms: ${AGENT_APPROVAL_SWEEP_INTERVAL_MS:300000}
       approval-sweep-initial-delay-ms: ${AGENT_APPROVAL_SWEEP_INITIAL_DELAY_MS:60000}
-      # 决策幂等记录保留期（分钟），默认与审批 token 的 30 分钟有效期对齐
+      # 决策幂等记录保留期（分钟），默认与审批 token 的 30 分钟有效期对齐。
+      # 启动时校验：保留期必须 >= git.approval-ttl-minutes，否则拒绝启动。
       decision-retention-minutes: ${AGENT_DECISION_RETENTION_MINUTES:30}
+      # 决策响应落库加密的种子（AES-256，SHA-256 派生）。写工具开启时必填，否则明文 token 落库。
+      decision-encryption-key: ${APPROVAL_DECISION_KEY:}
+      # 可调用 /api/admin/approvals/decisions 的管理员用户，逗号分隔；留空=接口不可用
+      admin-users: ${AGENT_ADMIN_USERS:}
       # 沙箱孤儿目录静默期（分钟）：同时满足「无活跃引用」且「超过该窗口未触碰」才回收
       workspace-orphan-grace-minutes: ${AGENT_WORKSPACE_ORPHAN_GRACE_MINUTES:120}
       max-files-per-session: ${AGENT_MAX_FILES:20}
@@ -100,6 +105,11 @@ app:
         # 两个都留空即走单密钥模式（signing-secret-env），与未升级的网关完全兼容。
         signing-keys: ${AGENT_SIGNING_KEYS:}
         current-kid: ${AGENT_CURRENT_KID:}
+        # 非对称验签：kid=ENV:变量名 或 kid=Base64(X.509 公钥)，支持 RSA/EC。
+        # 网关改用私钥签发时配这里；HMAC 与非对称可并存，按 kid 选验签方式。
+        verification-keys: ${AGENT_VERIFICATION_KEYS:}
+        jwks-enabled: ${AGENT_JWKS_ENABLED:true}
+        local-private-key: ${AGENT_LOCAL_PRIVATE_KEY:}
         # 仅裸请求头模式生效：缺失身份头时落为匿名，或强制要求
         require-identity: ${AGENT_REQUIRE_IDENTITY:false}
         anonymous-user: ${AGENT_ANONYMOUS_USER:anonymous}

@@ -14,6 +14,7 @@ import com.example.sdlc.requirement.RequirementAnalysisService;
 import com.example.sdlc.requirement.RequirementSpec;
 import com.example.sdlc.workspace.ChangeSet;
 import com.example.sdlc.workspace.LeaseConflictException;
+import com.example.sdlc.workspace.LeaseGuard;
 import com.example.sdlc.workspace.ManagedWorkspace;
 import com.example.sdlc.workspace.WorkflowLease;
 import com.example.sdlc.workspace.WorkflowLease.LeaseSession;
@@ -104,7 +105,9 @@ public class WorkflowApprovalController {
         // 图执行可能很慢，心跳持续续期；close() 负责停心跳并释放租约
         try (LeaseSession session = lease.heartbeat(handle)) {
             session.ensureHeld();
-            return doStart(threadId, owner, spec, session);
+            // 节点在异步线程里执行，ThreadLocal 把当前租约传进去，
+            // 让 CodeNode / SelfReviewNode 在不可逆动作前也能停手
+            return LeaseGuard.run(session, () -> doStart(threadId, owner, spec, session));
         }
     }
 
@@ -234,25 +237,27 @@ public class WorkflowApprovalController {
                         LeaseConflictException.approvalKey(threadId), owner)
                 .orElseThrow(() -> LeaseConflictException.forThread(threadId));
         try (LeaseSession session = lease.heartbeat(handle)) {
-            String hash = ApprovalDecisionStore.payloadHash(req.decision(), req.note());
-            boolean[] mutationStarted = {false};
-            try {
-                Map<String, Object> out = doDecide(threadId, decision, req.note(), owner, session, () -> {
-                    if (!decisionStore.reserve(threadId, key, owner, decision, hash, Instant.now())) {
-                        throw new IdempotencyConflictException("幂等键 " + key + " 已被占用，请重试");
+            return LeaseGuard.run(session, () -> {
+                String hash = ApprovalDecisionStore.payloadHash(req.decision(), req.note());
+                boolean[] mutationStarted = {false};
+                try {
+                    Map<String, Object> out = doDecide(threadId, decision, req.note(), owner, session, () -> {
+                        if (!decisionStore.reserve(threadId, key, owner, decision, hash, Instant.now())) {
+                            throw new IdempotencyConflictException("幂等键 " + key + " 已被占用，请重试");
+                        }
+                        mutationStarted[0] = true;
+                    });
+                    decisionStore.complete(threadId, key, out, Instant.now());
+                    return out;
+                } catch (Exception | Error e) {
+                    // 还没动图状态就失败：撤销占位，客户端可以原样重试。
+                    // 已经开始恢复则保留 IN_PROGRESS，宁可让重试拿到 409 也不能二次推进。
+                    if (!mutationStarted[0]) {
+                        decisionStore.abandon(threadId, key);
                     }
-                    mutationStarted[0] = true;
-                });
-                decisionStore.complete(threadId, key, out, Instant.now());
-                return out;
-            } catch (Exception | Error e) {
-                // 还没动图状态就失败：撤销占位，客户端可以原样重试。
-                // 已经开始恢复则保留 IN_PROGRESS，宁可让重试拿到 409 也不能二次推进。
-                if (!mutationStarted[0]) {
-                    decisionStore.abandon(threadId, key);
+                    throw e;
                 }
-                throw e;
-            }
+            });
         }
     }
 

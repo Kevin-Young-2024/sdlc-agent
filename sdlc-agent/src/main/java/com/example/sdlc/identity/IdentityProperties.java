@@ -54,6 +54,21 @@ public class IdentityProperties {
      */
     private String signingKeys = "";
 
+    /**
+     * 非对称验签公钥表，格式 {@code kid=ENV:变量名} 或 {@code kid=Base64(X.509 SubjectPublicKeyInfo)}。
+     * 支持 RSA（RS256）与 EC（ES256），按实际公钥类型自动选择算法。
+     *
+     * 网关改用私钥签发后，服务这里配对应公钥即可验签，无需再共享 HMAC 密钥。
+     * HMAC 与非对称可同时存在：kid 命中哪一类就用哪一类验，未知 kid 一律拒绝。
+     */
+    private String verificationKeys = "";
+
+    /** 是否暴露 JWKS 端点 /.well-known/jwks.json；只在配置了非对称公钥时有内容 */
+    private boolean jwksEnabled = true;
+
+    /** 本地私钥（PKCS#8，Base64），可选。配置后 JWKS 会带上对应公钥供对端核对 */
+    private String localPrivateKey = "";
+
     public boolean isRequireIdentity() {
         return requireIdentity;
     }
@@ -108,5 +123,29 @@ public class IdentityProperties {
 
     public void setSigningKeys(String signingKeys) {
         this.signingKeys = signingKeys;
+    }
+
+    public String getVerificationKeys() {
+        return verificationKeys;
+    }
+
+    public void setVerificationKeys(String verificationKeys) {
+        this.verificationKeys = verificationKeys;
+    }
+
+    public boolean isJwksEnabled() {
+        return jwksEnabled;
+    }
+
+    public void setJwksEnabled(boolean jwksEnabled) {
+        this.jwksEnabled = jwksEnabled;
+    }
+
+    public String getLocalPrivateKey() {
+        return localPrivateKey;
+    }
+
+    public void setLocalPrivateKey(String localPrivateKey) {
+        this.localPrivateKey = localPrivateKey;
     }
 }

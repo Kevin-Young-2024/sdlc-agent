@@ -101,6 +101,14 @@ public class IdentitySignatureVerifier {
         long ts = parseTimestamp(timestamp);
         checkFreshness(ts);
 
+        String payload = userId + "\n" + ts;
+        // kid 命中非对称公钥就走 RSA/EC 验签；否则回退到 HMAC 共享密钥。
+        // 未知 kid 在两条路径上都会 fail-closed，不会退化成"不验签"。
+        IdentityPublicKeyRing publicKeys = publicKeys();
+        if (kid != null && !kid.isBlank() && publicKeys.has(kid)) {
+            publicKeys.verify(kid, payload, signatureHex);
+            return;
+        }
         byte[] secret = ring().verifyKey(kid);
         String expected = sign(secret, userId, ts);
         // 常量时间比较：避免按字节短路比较泄漏有效前缀长度
@@ -164,6 +172,19 @@ public class IdentitySignatureVerifier {
      * 不必等应用重启；解析成本是一次字符串切分，相对 HMAC 可以忽略。
      * 解析失败不缓存异常对象，只降级成 fail-closed（全拒），并记住失败原因避免刷日志。
      */
+    /** 非对称公钥环每次请求都重新解析，配置变更无需重启（与 HMAC 环一致） */
+    private IdentityPublicKeyRing publicKeys() {
+        try {
+            return IdentityPublicKeyRing.resolve(props);
+        } catch (RuntimeException e) {
+            if (!e.getMessage().equals(lastConfigError)) {
+                lastConfigError = e.getMessage();
+                log.error("非对称验签公钥配置有误，相关请求将被拒绝: {}", e.getMessage());
+            }
+            throw new ForbiddenException("非对称验签公钥配置有误：" + e.getMessage());
+        }
+    }
+
     private IdentitySecretRing ring() {
         if (ringOverride != null) {
             return ringOverride;

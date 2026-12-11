@@ -72,6 +72,8 @@ if [ "${1:-}" = "--check" ]; then
   echo "AGENT_APPROVAL_SWEEP_INTERVAL_MS    = ${AGENT_APPROVAL_SWEEP_INTERVAL_MS:-300000 (5m，僵尸断点周期回收)}"
   echo "AGENT_WORKSPACE_ORPHAN_GRACE_MINUTES = ${AGENT_WORKSPACE_ORPHAN_GRACE_MINUTES:-120 (2h，无引用且静默超时才回收)}"
   echo "AGENT_DECISION_RETENTION_MINUTES     = ${AGENT_DECISION_RETENTION_MINUTES:-30 (与审批 token 有效期对齐)}"
+  echo "APPROVAL_DECISION_KEY                = ${APPROVAL_DECISION_KEY:+(已配置)}"
+  echo "AGENT_ADMIN_USERS                    = ${AGENT_ADMIN_USERS:-(空 → 管理接口不可用)}"
   echo "--- 密钥轮换 ---"
   if [ -n "${AGENT_SIGNING_KEYS:-}" ]; then
     echo "AGENT_SIGNING_KEYS = 已配置（${AGENT_SIGNING_KEYS%%=*}... 多密钥模式）"
@@ -79,6 +81,10 @@ if [ "${1:-}" = "--check" ]; then
   else
     echo "AGENT_SIGNING_KEYS = (未设置 → 单密钥模式，沿用 IDENTITY_SIGNING_SECRET)"
   fi
+  echo "--- 非对称验签与 JWKS ---"
+  echo "AGENT_VERIFICATION_KEYS = ${AGENT_VERIFICATION_KEYS:+(已配置)}"
+  echo "AGENT_JWKS_ENABLED       = ${AGENT_JWKS_ENABLED:-true}"
+  echo "JWKS 端点               = /.well-known/jwks.json"
   exit 0
 fi
 

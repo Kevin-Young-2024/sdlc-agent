@@ -74,6 +74,25 @@ class ApprovalDecisionStoreTest {
     }
 
     @Test
+    void 开启加密时token密文落库_读取时还原() {
+        String thread = newThreadId();
+        String key = "k-enc";
+        DecisionTokenCipher cipher = new DecisionTokenCipher("test-seed");
+        store = new ApprovalDecisionStore(jdbcTemplate, JsonMapper.builder().build(), cipher);
+
+        store.reserve(thread, key, "alice", "approved", "h", Instant.now());
+        store.complete(thread, key, Map.of("approvalToken", "tok-secret-xyz"), Instant.now());
+
+        String stored = jdbcTemplate.queryForObject(
+                "SELECT response_json FROM approval_decision WHERE thread_id = ? AND idem_key = ?",
+                String.class, thread, key);
+        assertThat(stored).startsWith(DecisionTokenCipher.PREFIX);
+        assertThat(stored).doesNotContain("tok-secret-xyz");
+        assertThat(store.find(thread, key).orElseThrow().response())
+                .containsEntry("approvalToken", "tok-secret-xyz");
+    }
+
+    @Test
     void 同一幂等键不能重复占位() {
         String thread = newThreadId();
         String key = "k-retry";

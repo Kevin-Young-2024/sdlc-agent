@@ -36,5 +36,6 @@ app:
   # 签名相关的行为由 IdentitySignatureVerifierTest / RequestIdentityTest 单独覆盖。
   agent:
     write:
+      decision-encryption-key: test-only-decision-key
       auth:
         signature-required: false

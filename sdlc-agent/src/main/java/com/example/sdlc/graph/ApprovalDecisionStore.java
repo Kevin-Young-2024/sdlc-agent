@@ -69,18 +69,30 @@ public class ApprovalDecisionStore {
     private final JdbcTemplate jdbcTemplate;
     private final JsonMapper jsonMapper;
     private final TransactionTemplate writeTx;
+    private final DecisionTokenCipher cipher;
 
+    /** 测试构造器：不加密，仅验证 SQL 语义 */
     public ApprovalDecisionStore(JdbcTemplate jdbcTemplate, JsonMapper jsonMapper) {
         this(jdbcTemplate, jsonMapper,
                 jdbcTemplate == null || jdbcTemplate.getDataSource() == null
-                        ? null : new DataSourceTransactionManager(jdbcTemplate.getDataSource()));
+                        ? null : new DataSourceTransactionManager(jdbcTemplate.getDataSource()),
+                DecisionTokenCipher.noop());
+    }
+
+    /** 测试构造器：注入固定加密器验证密文落库 */
+    ApprovalDecisionStore(JdbcTemplate jdbcTemplate, JsonMapper jsonMapper, DecisionTokenCipher cipher) {
+        this(jdbcTemplate, jsonMapper,
+                jdbcTemplate == null || jdbcTemplate.getDataSource() == null
+                        ? null : new DataSourceTransactionManager(jdbcTemplate.getDataSource()),
+                cipher);
     }
 
     @Autowired
     public ApprovalDecisionStore(JdbcTemplate jdbcTemplate, JsonMapper jsonMapper,
-                                 PlatformTransactionManager txManager) {
+                                 PlatformTransactionManager txManager, DecisionTokenCipher cipher) {
         this.jdbcTemplate = jdbcTemplate;
         this.jsonMapper = jsonMapper;
+        this.cipher = cipher == null ? DecisionTokenCipher.noop() : cipher;
         // 图恢复过程里 H2Saver 也会碰数据库连接，不能让决策记录跟着别人的事务回滚。
         // 所有写操作强制 REQUIRES_NEW，确保响应在方法返回前已经落盘。
         this.writeTx = txManager == null ? null : new TransactionTemplate(txManager);
@@ -126,11 +138,11 @@ public class ApprovalDecisionStore {
         });
     }
 
-    /** 跑图成功后写回完整响应（含 approvalToken） */
+    /** 跑图成功后写回完整响应（含 approvalToken，落库前加密） */
     public void complete(String threadId, String idemKey, Map<String, Object> response, Instant now) {
         inWriteTx(() -> {
             int updated = jdbcTemplate.update(COMPLETE_SQL,
-                    jsonMapper.writeValueAsString(response), Timestamp.from(now),
+                    cipher.seal(jsonMapper.writeValueAsString(response)), Timestamp.from(now),
                     threadId, idemKey);
             if (updated == 0) {
                 throw new IllegalStateException("决策记录已完成或被清理，无法写回响应: " + threadId);
@@ -177,7 +189,7 @@ public class ApprovalDecisionStore {
             return null;
         }
         try {
-            return jsonMapper.readValue(json, Map.class);
+            return jsonMapper.readValue(cipher.open(json), Map.class);
         } catch (RuntimeException e) {
             throw new IllegalStateException("审批决策响应反序列化失败", e);
         }

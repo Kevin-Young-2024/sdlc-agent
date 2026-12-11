@@ -108,6 +108,56 @@ class WorkspaceOrphanCleanupTest extends GitTestBase {
     }
 
     @Test
+    void 目录mtime被备份工具刷新_但标记很旧仍回收() throws IOException {
+        WorkspaceSandbox sandbox = newSandbox();
+        Path dir = sandbox.dir();
+        // 备份工具把目录 mtime 刷成"刚刚"，但标记文件说明本服务很久没碰过它
+        Files.setLastModifiedTime(dir, FileTime.from(Instant.now()));
+        Files.createDirectories(workspaceRoot().resolve(WorkspaceRegistry.ACTIVITY_DIR));
+        Files.writeString(
+                workspaceRoot().resolve(WorkspaceRegistry.ACTIVITY_DIR).resolve(sandbox.id()),
+                Instant.now().minus(java.time.Duration.ofDays(10)).toString(),
+                StandardCharsets.UTF_8);
+
+        props.setWorkspaceOrphanGraceMinutes(1);
+        registry(Set.of()).cleanupOrphans();
+
+        assertThat(Files.exists(dir)).isFalse();
+    }
+
+    @Test
+    void 标记很新即使目录mtime很旧也保留() throws IOException {
+        WorkspaceSandbox sandbox = newSandbox();
+        Path dir = sandbox.dir();
+        age(dir, java.time.Duration.ofDays(10));
+        Files.createDirectories(workspaceRoot().resolve(WorkspaceRegistry.ACTIVITY_DIR));
+        Files.writeString(
+                workspaceRoot().resolve(WorkspaceRegistry.ACTIVITY_DIR).resolve(sandbox.id()),
+                Instant.now().toString(), StandardCharsets.UTF_8);
+
+        props.setWorkspaceOrphanGraceMinutes(1);
+        registry(Set.of()).cleanupOrphans();
+
+        assertThat(Files.exists(dir)).isTrue();
+    }
+
+    @Test
+    void 回收时同步删除活跃标记_避免activity目录无限增长() throws IOException {
+        WorkspaceSandbox sandbox = newSandbox();
+        Path dir = sandbox.dir();
+        age(dir, java.time.Duration.ofDays(10));
+        Files.createDirectories(workspaceRoot().resolve(WorkspaceRegistry.ACTIVITY_DIR));
+        Path marker = workspaceRoot().resolve(WorkspaceRegistry.ACTIVITY_DIR).resolve(sandbox.id());
+        Files.writeString(marker, Instant.now().minus(java.time.Duration.ofDays(10)).toString(),
+                StandardCharsets.UTF_8);
+
+        props.setWorkspaceOrphanGraceMinutes(1);
+        registry(Set.of()).cleanupOrphans();
+
+        assertThat(Files.exists(marker)).isFalse();
+    }
+
+    @Test
     void 只清理ws前缀的目录() throws IOException {
         WorkspaceSandbox sandbox = newSandbox();
         age(sandbox.dir(), java.time.Duration.ofDays(10));

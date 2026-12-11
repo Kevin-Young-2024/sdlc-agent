@@ -4,6 +4,7 @@ import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.action.NodeAction;
 import com.example.sdlc.design.DesignSpec;
 import com.example.sdlc.workspace.CodeService;
+import com.example.sdlc.workspace.LeaseGuard;
 import com.example.sdlc.workspace.ManagedWorkspace;
 import com.example.sdlc.workspace.WorkspaceRegistry;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -31,6 +32,8 @@ public class CodeNode implements NodeAction {
 
     @Override
     public Map<String, Object> apply(OverAllState state) throws Exception {
+        // 模型调用前检查租约：心跳线程发现丢失后，不能继续烧 token 或改沙箱
+        LeaseGuard.ensureHeld();
         DesignSpec design = (DesignSpec) state.value("design")
                 .orElseThrow(() -> new IllegalStateException("状态中缺少 design"));
 

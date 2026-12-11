@@ -52,6 +52,15 @@ public class WriteProperties {
     private int decisionRetentionMinutes = 30;
 
     /**
+     * 审批决策响应落库加密的种子。由环境变量 APPROVAL_DECISION_KEY 注入，不写进配置文件。
+     * 写工具开启时为空将拒绝启动，避免明文 token 悄悄落库。
+     */
+    private String decisionEncryptionKey = "";
+
+    /** 管理员用户列表：只有这些身份能调用决策管理接口。空表示接口不可用（fail-closed） */
+    private java.util.List<String> adminUsers = java.util.List.of();
+
+    /**
      * 沙箱孤儿目录的"静默期"（分钟）：目录最后修改时间早于该窗口，
      * 且没有任何活跃引用（内存注册表、待审批断点）时才回收。
      * 原先是固定 7 天，异常中断的目录最长会残留一周。
@@ -130,6 +139,10 @@ public class WriteProperties {
     public void setApprovalSweepInitialDelayMs(long approvalSweepInitialDelayMs) { this.approvalSweepInitialDelayMs = approvalSweepInitialDelayMs; }
     public int getDecisionRetentionMinutes() { return decisionRetentionMinutes; }
     public void setDecisionRetentionMinutes(int decisionRetentionMinutes) { this.decisionRetentionMinutes = decisionRetentionMinutes; }
+    public String getDecisionEncryptionKey() { return decisionEncryptionKey; }
+    public void setDecisionEncryptionKey(String decisionEncryptionKey) { this.decisionEncryptionKey = decisionEncryptionKey; }
+    public java.util.List<String> getAdminUsers() { return adminUsers; }
+    public void setAdminUsers(java.util.List<String> adminUsers) { this.adminUsers = adminUsers; }
     public int getWorkspaceOrphanGraceMinutes() { return workspaceOrphanGraceMinutes; }
     public void setWorkspaceOrphanGraceMinutes(int workspaceOrphanGraceMinutes) { this.workspaceOrphanGraceMinutes = workspaceOrphanGraceMinutes; }
     public Git getGit() { return git; }
