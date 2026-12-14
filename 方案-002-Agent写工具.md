@@ -1120,9 +1120,73 @@ outcome / detail / 时间，覆盖 `LIST`、`ABANDON` 的成功、**失败**以�
 | AUTO_SERVER 实时查 `approval_admin_audit` | 能查到刚写入的 `LIST/OK` 行 |
 | 强杀后查库 | 0 行（见 28.6，H2 恢复行为） |
 
-### 28.8 仍未覆盖
+### 28.8 仍未覆盖（P15 已全部补完）
+
+> 状态（2026-12-14）：下列 4 项已在 P15 全部落地，设计与实测见第 29 节。
 
 - 本机 H2 文件库在**强杀**下会丢最后一批已提交写入；要严谨的跨重启审计需外置数据库或优雅停机；
 - JWKS 缓存是进程内的，多实例部署下各实例各自缓存（配置指纹一致，内容相同，不影响正确性）；
 - 审计表只有写入与清理，没有查询端点；追责目前靠直接查库或日志；
 - 非对称仍只验签，服务不签发身份 token；EC 私钥派生公钥未支持（明确报错引导配公钥）。
+
+---
+
+## 29. P15：补完 28.8 四项遗留（2026-12-14）
+
+按"先做审计表"的顺序，把 P14 在 28.8 留下的四项尾巴一次补齐。四项都不是"加个功能"，
+而是把已经写进去的数据变成**查得到、warn 得早、配得上、签得出**：审计能查、落盘边界开机就提示、
+缓存可关、本机没有网关也能跑通签名链路。
+
+### 29.1 审计表查询端点（28.8 第 3 项，本轮先做）
+
+新增 `GET /api/admin/approvals/audit`，把 28.5 只写不查的 `approval_admin_audit` 变成可追责的查询面：
+
+| 维度 | 说明 |
+| --- | --- |
+| 过滤 | actor / action / outcome / threadId / idemKey / from / to（ISO-8601），全部走 `?` 占位，列名来自代码常量 |
+| 分页 | `limit` 默认 50、夹紧到 200；`offset` 夹紧到 0~100000；固定 `created_at DESC, audit_id DESC` 稳定排序 |
+| 鉴权 | 与 LIST/ABANDON 共用签名身份 + fail-closed 管理员白名单；越权/身份解析失败记 `AUDIT_QUERY / DENIED` |
+| 自审计 | 查询本身记一条 `AUDIT_QUERY / OK`，但**先查后记**——本次结果不含自己那条，下次查询才看得到，追责链完整不留自指噪音 |
+| 防回显 | detail 只写"用了哪些筛选维度"，不回显筛选值，避免把任意客户端内容写进审计表再借查询端点读出来 |
+
+`ApprovalAdminAudit.query(AuditFilter)` 在组件层就夹紧 limit/offset、拒绝倒置时间范围，
+Controller 之外调用同样受保护；3 参构造（无审计组件）下查询可用，只是不写自身审计行。
+
+### 29.2 H2 强杀边界：启动即告警 + 外置库配置通道（28.8 第 1 项）
+
+28.6 实测的"H2 文件库强杀丢最后一批已提交写入"不是代码能修的，但过去只有读到那节文档才知道。
+新增 `H2DurabilityNotice`（`ApplicationRunner`）：写工具开启且数据源是 `jdbc:h2:file:` 时，
+**启动日志直接 WARN**，给出外置库四变量与优雅停机两条出路；拿不到连接元数据只 debug 不阻断启动。
+
+`application.yml` 的数据源改为 `DB_URL / DB_DRIVER / DB_USER / DB_PASSWORD` 可整体覆盖，
+`DB_FILE` 保留为回退变量名；`SQL_INIT_MODE=never` 让外置库关闭 H2 方言自动建表、自行迁移 DDL。
+边界本身仍在（本机 H2 强杀照丢），但"什么时候会咬人"从隐性变成开机可见。
+
+### 29.3 JWKS 进程内缓存可关（28.8 第 2 项）
+
+新增 `AGENT_JWKS_CACHE_ENABLED`（默认 true）。多实例部署若要求"配置一改各实例零延迟可见"，
+关掉这层进程内缓存：每次请求重新解析，`ETag` 仍按内容算，304 语义不变，且关闭时不覆盖已有缓存。
+缓存指纹一致时多实例内容本就相同，开/关只影响新鲜度与解析成本，不影响正确性。
+
+### 29.4 服务本地签发身份 token + EC 私钥派生公钥（28.8 第 4 项）
+
+- **本地签发**：新增 `LocalIdentityTokenIssuer` / `POST /api/identity/local-token`，返回一组能直接发给本服务的 `X-User-*` 签名头（不是 JWT、不碰会话 token），优先用 `local-private-key` 非对称签，否则用 HMAC 当前密钥。四道限制叠加防止误开成公网身份伪造接口：显式 `local-token-enabled`（默认 false）、`prod` profile 不注册、只接受回环地址、userId 校验长度与控制字符。响应只回请求头与协议元数据，密钥/私钥一概不回显。架构结论不变——生产身份仍由网关签发，这是为"没有网关时跑通签名链路"开的唯一例外。
+- **EC 私钥派生公钥**：`IdentityPublicKeyRing` 原先对 EC 私钥明确报错；现按 PKCS#8 的标量 d 与曲线参数用倍点-加法算回公钥点 `W = d·G`，再用曲线方程 self-check（算错即 fail-closed，不往 JWKS 发假 JWK）。P-256/P-384/P-521 分别映射 ES256/ES384/ES512，验签、JWKS 与本地签发共用同一张曲线映射表。
+
+### 29.5 验证
+
+新增 **36 个用例**（审计查询 11、本地签发 5、签发端点 HTTP 4、默认关闭 1、JWKS 关缓存 2、
+EC 派生/曲线 3 组扩充、H2 告警 1，另含已有测试构造调整），全套 **351 个用例、0 失败 0 错误、5 个集成跳过**。
+
+真实启动（写工具开启、签名必填、本地签发开启、HMAC 多密钥、独立验证库）端到端结果：
+
+| 场景 | 结果 |
+| --- | --- |
+| 启动日志 | `H2DurabilityNotice` WARN 命中文件库边界，给出外置库指引 |
+| `POST /api/identity/local-token?userId=admin-1` | 200，回 `X-User-Id/Timestamp/Signature/Kid`，`mode=hmac`，不回密钥 |
+| admin 首次查 `/audit` | 200，`total=0`，响应带自身 `auditId` |
+| admin 按 `action=AUDIT_QUERY` 再查 | 200，查到上一次查询那条（先查后记，无自指噪音） |
+| bob 用**自己的**合法签名查 | 403，审计记 `AUDIT_QUERY / DENIED` |
+| admin 按 `actor=bob&outcome=DENIED` 查 | 200，查到 bob 被拒那条，追责链闭合 |
+| 无签名查 `/audit` | 403（身份签名无效） |
+| bob 拿 admin 的签名查 | 403（签名与 userId 绑定，串改无效） |

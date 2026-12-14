@@ -129,6 +129,44 @@ class JwksControllerTest {
     }
 
     @Test
+    void 关闭进程内缓存后仍正常响应_304语义不变且不写缓存() throws Exception {
+        KeyPair pair = rsa();
+        IdentityProperties props = new IdentityProperties();
+        props.setVerificationKeys("k1=" + publicBase64(pair));
+        props.setJwksCacheSeconds(3600);
+        props.setJwksCacheEnabled(false);
+        JwksController controller = new JwksController(props, Clock.fixed(NOW, ZoneOffset.UTC));
+
+        ResponseEntity<Map<String, Object>> first = controller.jwks(null);
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat((java.util.List<?>) first.getBody().get("keys")).hasSize(1);
+        assertThat(controller.jwks(first.getHeaders().getETag()).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_MODIFIED);
+        // 反射看内部字段，是为了确认"关掉缓存"确实不写进程内缓存，而不只是响应碰巧一样
+        java.lang.reflect.Field field = JwksController.class.getDeclaredField("cached");
+        field.setAccessible(true);
+        assertThat(field.get(controller)).isNull();
+    }
+
+    @Test
+    void 关闭缓存后配置变更同样立即生效() throws Exception {
+        KeyPair a = rsa();
+        KeyPair b = rsa();
+        IdentityProperties props = new IdentityProperties();
+        props.setVerificationKeys("k1=" + publicBase64(a));
+        props.setJwksCacheEnabled(false);
+        JwksController controller = new JwksController(props, Clock.fixed(NOW, ZoneOffset.UTC));
+
+        String firstEtag = controller.jwks(null).getHeaders().getETag();
+        props.setVerificationKeys("k2=" + publicBase64(b));
+
+        ResponseEntity<Map<String, Object>> second = controller.jwks(null);
+        assertThat(second.getHeaders().getETag()).isNotEqualTo(firstEtag);
+        Map<?, ?> jwk = (Map<?, ?>) ((java.util.List<?>) second.getBody().get("keys")).get(0);
+        assertThat(jwk.get("kid")).isEqualTo("k2");
+    }
+
+    @Test
     void 无任何配置时返回空keys但仍有缓存头() {
         JwksController controller = new JwksController(new IdentityProperties(),
                 Clock.fixed(NOW, ZoneOffset.UTC));

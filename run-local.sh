@@ -87,7 +87,13 @@ if [ "${1:-}" = "--check" ]; then
   echo "AGENT_LOCAL_PRIVATE_KID  = ${AGENT_LOCAL_PRIVATE_KID:-local (默认)}"
   echo "AGENT_JWKS_ENABLED       = ${AGENT_JWKS_ENABLED:-true}"
   echo "AGENT_JWKS_CACHE_SECONDS = ${AGENT_JWKS_CACHE_SECONDS:-300 (Cache-Control max-age 与服务端缓存)}"
+  echo "AGENT_JWKS_CACHE_ENABLED = ${AGENT_JWKS_CACHE_ENABLED:-true (false=每次请求重解析，多实例零延迟)}"
   echo "JWKS 端点               = /.well-known/jwks.json（ETag / If-None-Match → 304）"
+  echo "--- P15: 审计查询与本地签发 ---"
+  echo "审计查询端点            = GET /api/admin/approvals/audit（需管理员签名身份）"
+  echo "AGENT_LOCAL_TOKEN_ENABLED = ${AGENT_LOCAL_TOKEN_ENABLED:-false (本机联调签发端点，默认关)}"
+  echo "DB_URL                  = ${DB_URL:-${DB_FILE:-jdbc:h2:file:./data/sdlc (H2 文件库，强杀丢边界见 28.6)}}"
+  echo "SQL_INIT_MODE           = ${SQL_INIT_MODE:-always (外置库改 never 自行迁移 DDL)}"
   exit 0
 fi
 

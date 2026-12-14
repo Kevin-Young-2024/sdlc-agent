@@ -69,7 +69,8 @@ public class IdentityProperties {
     /**
      * 本地私钥（PKCS#8，Base64 或 ENV:变量名），可选。
      * 配置后由它派生公钥，既加入验签环也发布到 JWKS——不再是"预留不生效"的配置项。
-     * 目前只支持 RSA 私钥；EC 私钥无法直接从 PKCS#8 推出公钥点，配置时明确报错而不是静默忽略。
+     * 支持 RSA 与 EC（素数域命名曲线）；EC 私钥由标量 d 与曲线参数算回公钥点 W = d·G。
+     * 其它算法的私钥明确报错，引导改用 verification-keys 配公钥，不做静默忽略。
      */
     private String localPrivateKey = "";
 
@@ -78,6 +79,18 @@ public class IdentityProperties {
 
     /** JWKS 响应的 max-age 与本地缓存秒数；配置变更会让缓存立即失效，该值只兜底 */
     private long jwksCacheSeconds = 300;
+
+    /**
+     * 是否启用 JWKS 进程内缓存。默认开启；多实例部署各实例各自缓存，但配置指纹一致、
+     * 内容必然相同，不影响正确性。需要"配置一改立刻在各实例生效"可关闭，代价是每次请求重新解析。
+     */
+    private boolean jwksCacheEnabled = true;
+
+    /**
+     * 是否开放本机联调用的签名头签发端点。默认 false；prod profile 下即使为 true 也不注册，
+     * 且真启用了也只接受回环地址。生产身份仍应由网关签发，服务只验签。
+     */
+    private boolean localTokenEnabled = false;
 
     public boolean isRequireIdentity() {
         return requireIdentity;
@@ -173,5 +186,21 @@ public class IdentityProperties {
 
     public void setJwksCacheSeconds(long jwksCacheSeconds) {
         this.jwksCacheSeconds = jwksCacheSeconds;
+    }
+
+    public boolean isJwksCacheEnabled() {
+        return jwksCacheEnabled;
+    }
+
+    public void setJwksCacheEnabled(boolean jwksCacheEnabled) {
+        this.jwksCacheEnabled = jwksCacheEnabled;
+    }
+
+    public boolean isLocalTokenEnabled() {
+        return localTokenEnabled;
+    }
+
+    public void setLocalTokenEnabled(boolean localTokenEnabled) {
+        this.localTokenEnabled = localTokenEnabled;
     }
 }

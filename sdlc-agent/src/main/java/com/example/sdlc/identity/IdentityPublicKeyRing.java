@@ -3,12 +3,18 @@ package com.example.sdlc.identity;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
 import java.security.PublicKey;
 import java.security.Signature;
+import java.security.interfaces.ECPrivateKey;
 import java.security.interfaces.ECPublicKey;
 import java.security.interfaces.RSAPrivateCrtKey;
+import java.security.spec.ECFieldFp;
+import java.security.spec.ECParameterSpec;
+import java.security.spec.ECPoint;
+import java.security.spec.ECPublicKeySpec;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.RSAPublicKeySpec;
 import java.security.spec.X509EncodedKeySpec;
@@ -166,7 +172,8 @@ public final class IdentityPublicKeyRing {
     }
 
     /** 曲线 → 验签算法。未知曲线直接报错：固定用 SHA256 会让 P-384 的 ES384 签名永远验不过 */
-    private static String ecVerifyAlgorithm(int bits) {
+    /** 包内复用：本地签发端点给 EC 私钥选签名算法时用的是同一张映射表 */
+    static String ecVerifyAlgorithm(int bits) {
         return switch (bits) {
             case 256 -> "SHA256withECDSA";
             case 384 -> "SHA384withECDSA";
@@ -218,22 +225,127 @@ public final class IdentityPublicKeyRing {
      * 与其静默跳过这个配置项，不如明确报错要求改用 verification-keys 配公钥。
      */
     private static Entry deriveFromPrivateKey(String kid, String raw) {
+        byte[] der;
         try {
-            byte[] der = decodeKeyMaterial(raw);
+            der = decodeKeyMaterial(raw);
+        } catch (RuntimeException e) {
+            // Base64 非法会抛 IllegalArgumentException，环境变量缺失会抛 IllegalStateException：
+            // 对外统一成一条带 kid 的配置错误，避免"解析失败"被当成别的异常漏掉
+            throw new IllegalStateException("local-private-key 解析失败：kid=" + kid, e);
+        }
+        if (der == null || der.length == 0) {
+            throw new IllegalStateException("local-private-key 解析失败：kid=" + kid
+                    + " 的值为空，需要 PKCS#8 的 RSA 或 EC 私钥");
+        }
+        PublicKey publicKey = derivePublicKey(kid, der);
+        if (publicKey instanceof ECPublicKey ec) {
+            int bits = ec.getParams().getCurve().getField().getFieldSize();
+            String algorithm = ecVerifyAlgorithm(bits);
+            log.info("本地 EC 私钥派生公钥已启用，kid={}, 曲线位数={}, 验签算法={}", kid, bits, algorithm);
+            return new Entry(ec, Kind.EC, algorithm);
+        }
+        if (publicKey.getAlgorithm().equalsIgnoreCase("EC")) {
+            throw new IllegalStateException("local-private-key 解析失败：kid=" + kid
+                    + " 派生出的 EC 公钥类型不受支持，请改用 verification-keys 显式配置公钥");
+        }
+        log.info("本地 RSA 私钥派生公钥已启用，kid={}", kid);
+        return new Entry(publicKey, Kind.RSA, "SHA256withRSA");
+    }
+
+    /** 先按 RSA 试，再按 EC 试；两者都不认的密钥材料明确报错，不做静默忽略 */
+    private static PublicKey derivePublicKey(String kid, byte[] der) {
+        try {
             PKCS8EncodedKeySpec spec = new PKCS8EncodedKeySpec(der);
             RSAPrivateCrtKey rsa = (RSAPrivateCrtKey) KeyFactory.getInstance("RSA").generatePrivate(spec);
-            PublicKey pub = KeyFactory.getInstance("RSA").generatePublic(
+            return KeyFactory.getInstance("RSA").generatePublic(
                     new RSAPublicKeySpec(rsa.getModulus(), rsa.getPublicExponent()));
-            log.info("本地私钥派生公钥已启用，kid={}", kid);
-            return new Entry(pub, Kind.RSA, "SHA256withRSA");
-        } catch (Exception e) {
-            throw new IllegalStateException("local-private-key 解析失败：目前只支持 RSA 私钥（PKCS#8 Base64）。"
-                    + "EC 私钥请改用 verification-keys 直接配置公钥", e);
+        } catch (Exception notRsa) {
+            try {
+                ECPrivateKey ec = (ECPrivateKey) KeyFactory.getInstance("EC")
+                        .generatePrivate(new PKCS8EncodedKeySpec(der));
+                return deriveEcPublicKey(ec);
+            } catch (Exception ecFailure) {
+                throw new IllegalStateException("local-private-key 解析失败：kid=" + kid
+                        + " 需要 PKCS#8 的 RSA 或 EC 私钥；其它算法请用 verification-keys 配公钥",
+                        ecFailure);
+            }
         }
     }
 
-    /** 支持裸 Base64、PEM 文本，以及 ENV:变量名 */
-    private static byte[] decodeKeyMaterial(String raw) {
+    /**
+     * EC 私钥里只有标量 d 和曲线参数，JDK 不直接给出公钥点 W = d·G，
+     * 这里用曲线上的倍点-加法算一次（只在解析配置时发生，不在请求热路径上）。
+     *
+     * 自写大数算术必须 self-check：结果再做一次曲线方程校验，
+     * 算错了就 fail-closed 报错，而不是往 JWKS 发布一个看起来正常的错 JWK。
+     */
+    private static ECPublicKey deriveEcPublicKey(ECPrivateKey privateKey) {
+        try {
+            ECParameterSpec params = privateKey.getParams();
+            if (!(params.getCurve().getField() instanceof ECFieldFp field)) {
+                throw new IllegalStateException("只支持素数域上的 EC 曲线");
+            }
+            BigInteger p = field.getP();
+            BigInteger a = params.getCurve().getA();
+            BigInteger b = params.getCurve().getB();
+            BigInteger d = privateKey.getS();
+            if (d.signum() <= 0 || d.compareTo(params.getOrder()) >= 0) {
+                throw new IllegalStateException("EC 私钥标量不在有效范围");
+            }
+            ECPoint q = null;
+            ECPoint addend = params.getGenerator();
+            for (int i = 0; i < d.bitLength(); i++) {
+                if (d.testBit(i)) {
+                    q = pointAdd(q, addend, a, p);
+                }
+                addend = pointAdd(addend, addend, a, p);
+            }
+            if (q == null) {
+                throw new IllegalStateException("EC 私钥派生出的公钥为无穷远点");
+            }
+            BigInteger x = q.getAffineX(), y = q.getAffineY();
+            if (!y.multiply(y).mod(p).equals(x.pow(3).add(a.multiply(x)).add(b).mod(p))) {
+                throw new IllegalStateException("EC 私钥派生出的公钥不在曲线上");
+            }
+            return (ECPublicKey) KeyFactory.getInstance("EC")
+                    .generatePublic(new ECPublicKeySpec(q, params));
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("EC 私钥派生公钥失败", e);
+        }
+    }
+
+    /** 仿射坐标下的点加/倍点；null 表示无穷远点 O */
+    private static ECPoint pointAdd(ECPoint p1, ECPoint p2, BigInteger a, BigInteger mod) {
+        if (p1 == null) {
+            return p2;
+        }
+        if (p2 == null) {
+            return p1;
+        }
+        BigInteger x1 = p1.getAffineX(), y1 = p1.getAffineY();
+        BigInteger x2 = p2.getAffineX(), y2 = p2.getAffineY();
+        BigInteger lambda;
+        if (x1.equals(x2) && y1.equals(y2)) {
+            if (y1.signum() == 0) {
+                return null;
+            }
+            lambda = x1.pow(2).multiply(BigInteger.valueOf(3)).add(a)
+                    .multiply(y1.shiftLeft(1).modInverse(mod)).mod(mod);
+        } else {
+            if (x1.equals(x2)) {
+                return null;
+            }
+            lambda = y2.subtract(y1).multiply(x2.subtract(x1).modInverse(mod)).mod(mod);
+        }
+        BigInteger x3 = lambda.pow(2).subtract(x1).subtract(x2).mod(mod);
+        BigInteger y3 = lambda.multiply(x1.subtract(x3)).subtract(y1).mod(mod);
+        return new ECPoint(x3, y3);
+    }
+
+    /** 支持裸 Base64、PEM 文本，以及 ENV:变量名；包内复用给本地签发端点读同一个私钥 */
+    static byte[] decodeKeyMaterial(String raw) {
         String value = raw.trim();
         if (value.regionMatches(true, 0, "ENV:", 0, 4)) {
             String envName = value.substring(4).trim();

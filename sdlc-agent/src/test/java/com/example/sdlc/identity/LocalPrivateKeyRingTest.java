@@ -95,15 +95,56 @@ class LocalPrivateKeyRingTest {
     }
 
     @Test
-    void EC私钥明确报错_要求改用公钥配置() throws Exception {
+    void EC私钥派生出的公钥与原KeyPair公钥一致() throws Exception {
         KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
-        generator.initialize(256);
+        generator.initialize(384);
         KeyPair ec = generator.generateKeyPair();
 
-        assertThatThrownBy(() -> IdentityPublicKeyRing.resolve(
-                propsWith(base64(ec.getPrivate()), "local-ec")))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("只支持 RSA 私钥");
+        Map<String, Object> derived = IdentityPublicKeyRing.resolve(
+                propsWith(base64(ec.getPrivate()), "local-ec")).jwks().get(0);
+        Map<String, Object> original = IdentityPublicKeyRing
+                .of(Map.of("explicit", base64(ec.getPublic()))).jwks().get(0);
+
+        assertThat(derived.get("x")).isEqualTo(original.get("x"));
+        assertThat(derived.get("y")).isEqualTo(original.get("y"));
+        assertThat(derived).containsEntry("crv", "P-384");
+    }
+
+    @Test
+    void P256_P384_P521私钥都能派生公钥并按曲线强度验签() throws Exception {
+        for (int bits : new int[]{256, 384, 521}) {
+            KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
+            generator.initialize(bits);
+            KeyPair ec = generator.generateKeyPair();
+            String kid = "local-ec-" + bits;
+
+            IdentityPublicKeyRing ring = IdentityPublicKeyRing.resolve(
+                    propsWith(base64(ec.getPrivate()), kid));
+            assertThat(ring.has(kid)).isTrue();
+
+            String algorithm = switch (bits) {
+                case 256 -> "SHA256withECDSA";
+                case 384 -> "SHA384withECDSA";
+                default -> "SHA512withECDSA";
+            };
+            String jwkAlg = switch (bits) {
+                case 256 -> "ES256";
+                case 384 -> "ES384";
+                default -> "ES512";
+            };
+            String payload = "alice\n1765000000";
+            Signature signer = Signature.getInstance(algorithm);
+            signer.initSign(ec.getPrivate());
+            signer.update(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            ring.verify(kid, payload, HexFormat.of().formatHex(signer.sign()));
+
+            Map<String, Object> jwk = ring.jwks().get(0);
+            assertThat(jwk).containsEntry("kid", kid)
+                    .containsEntry("kty", "EC")
+                    .containsEntry("alg", jwkAlg)
+                    .containsKeys("crv", "x", "y")
+                    .doesNotContainKeys("d");
+        }
     }
 
     @Test

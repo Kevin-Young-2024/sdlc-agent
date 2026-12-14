@@ -26,7 +26,8 @@ import java.util.concurrent.TimeUnit;
  * 网关换成非对称签发后，对端可以靠这个端点核对当前有效的公钥；轮换时新旧公钥会同时出现。
  *
  * JWKS 是"每个请求都可能被拉一次"的探测端点，所以做了两层缓存：
- * 1. 服务端按配置指纹缓存解析结果，配置串一变立即失效，另有 jwks-cache-seconds 兜底 TTL；
+ * 1. 服务端按配置指纹缓存解析结果（进程内），配置串一变立即失效，另有 jwks-cache-seconds 兜底 TTL；
+ *    jwks-cache-enabled=false 可关掉这层，多实例需要配置变更零延迟可见时使用；
  * 2. 标准 HTTP 缓存：Cache-Control: public,max-age=N + ETag，支持 If-None-Match 返回 304。
  *
  * 配置解析失败时返回空 keys 且**不写缓存**：环境变量改好后下一个请求就能看到新公钥，
@@ -75,8 +76,9 @@ public class JwksController {
                 + "|" + props.getLocalPrivateKid();
         Instant now = clock.instant();
         long ttl = Math.max(1, props.getJwksCacheSeconds());
+        boolean cacheEnabled = props.isJwksCacheEnabled();
         Cached hit = cached;
-        if (hit != null && hit.configKey().equals(configKey)
+        if (cacheEnabled && hit != null && hit.configKey().equals(configKey)
                 && now.isBefore(hit.builtAt().plusSeconds(ttl))) {
             return hit;
         }
@@ -88,7 +90,11 @@ public class JwksController {
             return new Cached(configKey, List.of(), etag(List.of()), now);
         }
         Cached fresh = new Cached(configKey, keys, etag(keys), now);
-        cached = fresh;
+        // 关闭缓存时也不覆盖已有缓存，多实例/频繁改配置场景下每次都重新解析，
+        // ETag 仍按内容算，304 语义不变。
+        if (cacheEnabled) {
+            cached = fresh;
+        }
         return fresh;
     }
 

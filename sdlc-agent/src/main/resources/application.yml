@@ -29,16 +29,18 @@ spring:
           enabled: false
 
   # 文件型 H2：归档与 Session 重启不丢。
-  # 路径可用 DB_FILE 环境变量覆盖；测试环境通过 src/test/resources/application.yml 切回内存库。
+  # DB_URL/DB_DRIVER/DB_USER/DB_PASSWORD 可整体指向外置数据库（严谨审计用；见方案文档 28.6/28.8）。
+  # DB_FILE 是历史变量名，仍作为 DB_URL 未设置时的回退；测试环境由 src/test/resources/application.yml 切回内存库。
+  # 换外置库时 schema.sql 是 H2 方言，需用 SQL_INIT_MODE=never 关掉自动建表并自行迁移 DDL。
   datasource:
-    url: ${DB_FILE:jdbc:h2:file:./data/sdlc;DB_CLOSE_DELAY=-1}
-    driver-class-name: org.h2.Driver
-    username: sa
-    password:
+    url: ${DB_URL:${DB_FILE:jdbc:h2:file:./data/sdlc;DB_CLOSE_DELAY=-1}}
+    driver-class-name: ${DB_DRIVER:org.h2.Driver}
+    username: ${DB_USER:sa}
+    password: ${DB_PASSWORD:}
 
   sql:
     init:
-      mode: always
+      mode: ${SQL_INIT_MODE:always}
 
 # 只读工具可访问的仓库根目录。必须显式配置，不要依赖启动目录。
 app:
@@ -109,11 +111,15 @@ app:
         # 网关改用私钥签发时配这里；HMAC 与非对称可并存，按 kid 选验签方式。
         verification-keys: ${AGENT_VERIFICATION_KEYS:}
         jwks-enabled: ${AGENT_JWKS_ENABLED:true}
-        # 配置本地 RSA 私钥（PKCS#8 Base64 或 ENV:变量名）后，由它派生公钥加入验签环与 JWKS
+        # 配置本地 RSA/EC 私钥（PKCS#8 Base64 或 ENV:变量名）后，由它派生公钥加入验签环与 JWKS
         local-private-key: ${AGENT_LOCAL_PRIVATE_KEY:}
         local-private-kid: ${AGENT_LOCAL_PRIVATE_KID:local}
         # JWKS 的 Cache-Control max-age 与服务端缓存秒数；配置串变化会让缓存立即失效
         jwks-cache-seconds: ${AGENT_JWKS_CACHE_SECONDS:300}
+        # 关掉进程内 JWKS 缓存则每次请求重新解析（多实例配置变更零延迟可见）
+        jwks-cache-enabled: ${AGENT_JWKS_CACHE_ENABLED:true}
+        # 本机联调用的签名头签发端点：默认关闭，prod profile 与回环校验是另外两道限制
+        local-token-enabled: ${AGENT_LOCAL_TOKEN_ENABLED:false}
         # 仅裸请求头模式生效：缺失身份头时落为匿名，或强制要求
         require-identity: ${AGENT_REQUIRE_IDENTITY:false}
         anonymous-user: ${AGENT_ANONYMOUS_USER:anonymous}
